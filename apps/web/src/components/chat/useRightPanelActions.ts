@@ -5,6 +5,8 @@ import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
 import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import { RIGHT_PANEL_MAXIMIZED_KEY, RightPanelMaximizedSchema } from "../ChatView.logic";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import type { DeviceServiceState } from "@t3tools/contracts/device";
@@ -116,6 +118,17 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
 
   // The window that shows this chat, whose panel and focus these actions move.
   const view = useOwnerWindow();
+  const [rightPanelMaximizedPreference, setRightPanelMaximizedPreference] = useLocalStorage(
+    RIGHT_PANEL_MAXIMIZED_KEY,
+    false,
+    RightPanelMaximizedSchema,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Sync the saved preference to the thread’s panel store when it opens.
+  useEffect(() => {
+    if (!canMaximizeRightPanel || !rightPanelMaximizedPreference || !activeThreadRef) return;
+    useRightPanelStore.getState().setMaximized(activeThreadRef, true);
+  }, [activeThreadRef, canMaximizeRightPanel, rightPanelMaximizedPreference]);
+
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const onToggleDiff = () => {
     if (!activeThreadRef) return false;
@@ -303,12 +316,14 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       // A closed panel opens straight into maximized.
       requestWorkspaceFocus({ area: "panel" }, view.document);
       useRightPanelStore.getState().requestMaximize(activeThreadRef);
+      setRightPanelMaximizedPreference(true);
       toggleRightPanel();
       return;
     }
     if (!canMaximizeRightPanel) return;
     if (!rightPanelMaximized) requestWorkspaceFocus({ area: "panel" }, view.document);
     useRightPanelStore.getState().setMaximized(activeThreadRef, !rightPanelMaximized);
+    setRightPanelMaximizedPreference(!rightPanelMaximized);
   };
   const toggleRightPanelMaximizedStable = useStableCallback(toggleRightPanelMaximized);
   const moveRightPanelSurfaces = (surfaceIds: readonly string[], targetId: string) => {
