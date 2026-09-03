@@ -666,7 +666,7 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-media-validation-" });
-        for (const name of ["report.ts", "secret.docx", "secret.%70ng", "secret.png#private.ts"]) {
+        for (const name of ["report.md", "secret.txt", "secret.%70ng", "secret.png#private.txt"]) {
           const filePath = path.join(root, name);
           yield* fs.writeFileString(filePath, "not media");
           const error = yield* issueAssetUrl({
@@ -675,7 +675,7 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
           expect(error).toBeInstanceOf(AssetPreviewTypeValidationError);
         }
         const disguisedPath = path.join(root, "disguised.png");
-        yield* fs.symlink(path.join(root, "secret.docx"), disguisedPath);
+        yield* fs.symlink(path.join(root, "secret.txt"), disguisedPath);
         const disguisedError = yield* issueAssetUrl({
           resource: {
             _tag: "media-file",
@@ -1276,14 +1276,21 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-asset-deep-" });
-      const directory = path.join(root, ...Array.from({ length: 16 }, () => "d".repeat(200)));
+      // Darwin caps filesystem paths at 1024 bytes. JSON escapes expand the signed payload,
+      // and redundant segments keep the input path long without reaching the filesystem.
+      const darwin = (yield* HostProcess.Platform) === "darwin";
+      const segment = darwin ? "\u0001".repeat(34) : "d".repeat(200);
+      const directory = path.join(root, ...Array.from({ length: 16 }, () => segment));
       yield* fileSystem.makeDirectory(directory, { recursive: true });
       const filePath = path.join(directory, "diagram.png");
       yield* fileSystem.writeFileString(filePath, "png bytes");
+      const requestedPath = darwin ? `${directory}/${"./".repeat(1330)}diagram.png` : filePath;
+      expect(requestedPath.length).toBeGreaterThan(3200);
       const input = yield* decodeCreateUrlInput({
-        resource: { _tag: "workspace-file", threadId: "thread-1", path: filePath },
+        resource: { _tag: "workspace-file", threadId: "thread-1", path: requestedPath },
       });
       const result = yield* issueAssetUrl({ ...input, workspaceRoot: root });
+      expect(result.relativeUrl.length).toBeGreaterThan(4096);
       yield* decodeCreateUrlResult(result);
     }).pipe(Effect.provide(layerTest)),
   );
