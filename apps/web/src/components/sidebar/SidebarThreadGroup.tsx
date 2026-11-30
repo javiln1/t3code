@@ -199,6 +199,7 @@ export function useSidebarOutlines(input: {
   readonly routeKey: string | null;
   /** Every thread key the sections list, in order. */
   readonly threadKeys: readonly string[];
+  readonly rowKeyForThread: (key: string) => string;
   /** Every loaded settled thread, to tell a group the Settled page shows in part. */
   readonly settledThreads: readonly Thread[];
   /** Every loaded thread, so a heading finds its group's icon in a closed section. */
@@ -236,10 +237,11 @@ export function useSidebarOutlines(input: {
       [...outlines.values()].map((outline) => [outline.group.id, outline]),
     ),
     toggleGroup,
-    // A collapsed group still shows the open thread's row, so settling it finds the thread after it.
-    orderedThreadKeys: threadKeys.filter(
-      (key) => key === routeKey || !outlines.get(key)?.collapsed,
-    ),
+    // Forks follow their HQ’s visibility, including the open row in a collapsed group.
+    orderedThreadKeys: threadKeys.filter((key) => {
+      const rowKey = input.rowKeyForThread(key);
+      return rowKey === routeKey || !outlines.get(rowKey)?.collapsed;
+    }),
   };
 }
 

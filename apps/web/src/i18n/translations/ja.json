@@ -13069,5 +13069,8 @@
   "bb1270b2126e33f3": [["count"], " 個の環境"],
   "7411bdeb7cecff5d": [["environment"], " の他のクライアントをすべてサインアウトしますか？"],
   "a3ba97233cdeb61c": [["count"], " 個の環境で他のクライアントをすべてサインアウトしますか？"],
-  "5effc6199cade99e": ["他のマシンからのリンクは使えなくなります：", ["machines"], "。"]
+  "5effc6199cade99e": ["他のマシンからのリンクは使えなくなります：", ["machines"], "。"],
+  "156bb83d06897e7f": [["count", "plural", { "one": [["count"], " fork"], "other": [["count"], " forks"] }]],
+  "ecf5715b7ff810df": "Forks",
+  "f29a0522602b3826": [["status"], " in a fork"]
 }

@@ -97,6 +97,7 @@ import { AgentElapsed } from "./AgentElapsed";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
+import { resolveLineageForkLabel } from "../Sidebar.families.logic";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useOwnerWindow } from "../../lib/ownerWindow";
@@ -962,6 +963,13 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     const failed = rowStatus === "failed" || rowStatus === "error";
     // A parked agent is idle but alive; it reads as waiting instead of its finished time.
     const parked = projectedAgent?.parked === true;
+    const forkLabel = edge.kind === "fork" ? resolveLineageForkLabel(node?.thread) : null;
+    const statusLabel =
+      forkLabel === "settled"
+        ? gt({ context: "thread status" })`Settled`
+        : forkLabel === "needs-you"
+          ? gt({ context: "workflow run status: it waits on a person" })`Needs you`
+          : threadRelationshipStatusLabel(forkLabel ?? (parked ? "waiting" : rowStatus), m);
     const canStop =
       agent &&
       (agent.origin === "app_owned" ||
@@ -1058,10 +1066,10 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
             className={
               workflowGroup
                 ? "sr-only"
-                : `shrink-0 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"} ${trailingVisibilityClass}`
+                : `shrink-0 text-2xs ${failed ? "text-destructive" : forkLabel === "needs-you" ? "text-warning-foreground" : "text-muted-foreground"} ${trailingVisibilityClass}`
             }
           >
-            {threadRelationshipStatusLabel(parked ? "waiting" : rowStatus, m)}
+            {statusLabel}
           </span>
         ) : null}
       </>
@@ -1116,7 +1124,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
                     size="sm"
                     variant="ghost"
                     part="primary"
-                    aria-label={`${threadTitle} ${threadRelationshipStatusLabel(rowStatus, m)}`}
+                    aria-label={`${threadTitle} ${statusLabel}`}
                     onClick={() => openThread(threadId)}
                   />
                 }
@@ -1157,7 +1165,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
               side="left"
             />
             <span className="shrink-0 border border-transparent ps-1 pe-2.5 text-2xs font-medium text-muted-foreground">
-              {threadRelationshipStatusLabel(rowStatus, m)}
+              {statusLabel}
             </span>
           </div>
         ) : (
