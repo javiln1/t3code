@@ -87,6 +87,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { AgentElapsed } from "./AgentElapsed";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
+import { resolveLineageForkLabel } from "../Sidebar.families.logic";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
 
@@ -868,6 +869,13 @@ export function ThreadRelationshipsPanel(props: {
       projectedAgent === undefined ? undefined : workflowGroupsById.get(projectedAgent.id);
     const agent = workflowGroup ? projectedAgent : currentSubagent(projectedAgent, node?.thread);
     const failed = rowStatus === "failed" || rowStatus === "error";
+    const forkLabel = edge.kind === "fork" ? resolveLineageForkLabel(node?.thread) : null;
+    const statusLabel =
+      forkLabel === "settled"
+        ? gt("Settled", { $context: "thread status" })
+        : forkLabel === "needs-you"
+          ? gt("Needs you", { $context: "workflow run status: it waits on a person" })
+          : threadRelationshipStatusLabel(forkLabel ?? rowStatus, m);
     const canStop =
       agent &&
       (agent.origin === "app_owned" ||
@@ -962,10 +970,10 @@ export function ThreadRelationshipsPanel(props: {
             className={
               workflowGroup
                 ? "sr-only"
-                : `shrink-0 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"} ${trailingVisibilityClass}`
+                : `shrink-0 text-2xs ${failed ? "text-destructive" : forkLabel === "needs-you" ? "text-warning-foreground" : "text-muted-foreground"} ${trailingVisibilityClass}`
             }
           >
-            {threadRelationshipStatusLabel(rowStatus, m)}
+            {statusLabel}
           </span>
         ) : null}
       </>
@@ -1020,7 +1028,7 @@ export function ThreadRelationshipsPanel(props: {
                     size="sm"
                     variant="ghost"
                     part="primary"
-                    aria-label={`${threadTitle} ${threadRelationshipStatusLabel(rowStatus, m)}`}
+                    aria-label={`${threadTitle} ${statusLabel}`}
                     onClick={() => openThread(threadId)}
                   />
                 }
@@ -1061,7 +1069,7 @@ export function ThreadRelationshipsPanel(props: {
               side="left"
             />
             <span className="shrink-0 border border-transparent ps-1 pe-2.5 text-2xs font-medium text-muted-foreground">
-              {threadRelationshipStatusLabel(rowStatus, m)}
+              {statusLabel}
             </span>
           </div>
         ) : (
