@@ -50,9 +50,11 @@ import {
   CircleCheckIcon,
   CircleDashedIcon,
   CircleDotDashedIcon,
+  CircleDotIcon,
   ClockIcon,
   FolderGit2Icon,
   GitBranchIcon,
+  GitForkIcon,
   MessageCircleQuestionIcon,
   PinIcon,
   PinOffIcon,
@@ -163,6 +165,7 @@ import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { ThreadDetailsIssueRows } from "../chat/ThreadDetailsIssueRows";
 import { IssueGlyph, issueStatePresentation } from "../issue/issuePresentation";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+import { SidebarForkFamily, sidebarFamilyHeightPx } from "./SidebarForkFamily";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
@@ -201,7 +204,7 @@ function PendingSyncLabel() {
 
 // Subscribes to the minute tick itself, so only the label re-renders each
 // minute. The minute is passed as the clock so it is the formatter's input.
-function RelativeTimeLabel(props: { timestamp: string | null }) {
+export function RelativeTimeLabel(props: { timestamp: string | null }) {
   const nowMinute = useNowMinute();
   const m = useMessages();
   return props.timestamp === null
@@ -665,9 +668,10 @@ const TOP_STATUS_ICONS = {
   failed: CircleAlertIcon,
   done: CircleCheckIcon,
   woke: AlarmClockIcon,
+  needsYou: CircleDotIcon,
 } as const;
 
-function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: string }) {
+export function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: string }) {
   const Icon = TOP_STATUS_ICONS[props.icon];
   return <Icon aria-hidden className={cn("shrink-0", props.className)} />;
 }
@@ -746,6 +750,16 @@ type SidebarThreadRowProps = {
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
   /** A sample row in the layout editor: no live git, pull request or issue lookups, no hover card. */
   preview?: boolean | undefined;
+  /** An HQ's fork rows, listed under its card behind the "N forks" line. */
+  familyForks?: readonly SidebarThreadSummary[] | undefined;
+  familyOpen?: boolean | undefined;
+  onToggleFamily?: ((hqKey: string) => void) | undefined;
+  /** The fork whose status the folded HQ card shows in place of its own. */
+  familyStatusFrom?: SidebarThreadSummary | null | undefined;
+  /** The open thread, when it is one of the forks. */
+  familyActiveKey?: string | null | undefined;
+  familyRevealRef?: SidebarThreadRowProps["revealRef"];
+  familyJumpLabelByKey?: ReadonlyMap<string, string> | null | undefined;
 };
 
 // Mounted only while renaming, so each rename starts uncommitted.
@@ -916,8 +930,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  // A folded HQ card shows its family's most urgent status, which may be a fork's.
+  const statusThread = props.familyStatusFrom ?? thread;
+  // The fork was ranked by the server's visit, which is all a current server keeps.
+  const statusLastVisitedAt = props.familyStatusFrom
+    ? (props.familyStatusFrom.lastVisitedAt ?? undefined)
+    : lastVisitedAt;
+  const isUnread = hasUnseenCompletion({ ...statusThread, lastVisitedAt: statusLastVisitedAt });
+  const status = resolveThreadListRowStatus({
+    ...statusThread,
+    lastVisitedAt: statusLastVisitedAt,
+  });
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
   const isWoke =
@@ -937,7 +960,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           label:
             status === "preparing"
               ? gt`Setting up`
-              : thread.goal?.status === "active"
+              : statusThread.goal?.status === "active"
                 ? gt({ context: "thread status: working on a goal" })`Goal`
                 : gt({ context: "thread status" })`Working`,
           icon: "working" as const,
@@ -1004,7 +1027,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           icon: "connection" as const,
           className: "text-muted-foreground",
         }
-      : runStatus;
+      : (runStatus ??
+        // A fork outranks its HQ when stopped with its reply read: it waits on the user.
+        (props.familyStatusFrom
+          ? {
+              label: gt({ context: "workflow run status: it waits on a person" })`Needs you`,
+              icon: "needsYou" as const,
+              className: "text-warning-foreground",
+            }
+          : null));
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1231,7 +1262,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
+    statusLabel: pendingSync
+      ? gt`Pending`
+      : topStatus && props.familyStatusFrom && !isWokeStatus
+        ? gt`${{ status: topStatus.label }} in a fork`
+        : (topStatus?.label ?? null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -1561,6 +1596,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       />
     ) : (
       <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
+        {props.familyStatusFrom ? <GitForkIcon aria-hidden className="size-3 shrink-0" /> : null}
         <TopStatusIcon icon={topStatus.icon} className="size-4" />
         {/* Not a live region: a collapsed sidebar is inert, so
             BackgroundThreadAnnouncer and the open thread's
@@ -1570,14 +1606,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           <span aria-hidden>
             <WorkingDuration
               environmentId={thread.environmentId}
-              startedAt={resolveWorkingStartedAt(thread)}
+              startedAt={resolveWorkingStartedAt(statusThread)}
             />
           </span>
         ) : status === "waiting" ? (
           <span aria-hidden>
             <WorkingDuration
               environmentId={thread.environmentId}
-              startedAt={thread.latestRun?.completedAt ?? null}
+              startedAt={statusThread.latestRun?.completedAt ?? null}
             />
           </span>
         ) : null}
@@ -1770,7 +1806,25 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
   })}rem`;
+  const familyCount = props.familyForks?.length ?? 0;
+  const familyHeightPx = sidebarFamilyHeightPx(familyCount, props.familyOpen === true);
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
+  const family =
+    familyCount > 0 && props.onToggleFamily ? (
+      <SidebarForkFamily
+        hqKey={threadKey}
+        forks={props.familyForks!}
+        open={props.familyOpen === true}
+        onToggle={props.onToggleFamily}
+        activeKey={props.familyActiveKey ?? null}
+        revealRef={props.familyRevealRef}
+        jumpLabelByKey={props.familyJumpLabelByKey ?? null}
+        inFolder={variant === "folder" || variant === "folder-multiline"}
+        onThreadClick={onThreadClick}
+        onThreadActivate={onThreadActivate}
+        onContextMenu={onContextMenu}
+      />
+    ) : null;
 
   if (variant !== "card") {
     const outline = variant === "outline";
@@ -1806,6 +1860,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           (props.dragInGroup ?? outline) && "ps-5",
           outline && "relative",
         )}
+        {...(family === null
+          ? {}
+          : {
+              style: {
+                ...sortableRootProps.style,
+                containIntrinsicSize: `auto ${((metaLine !== null && multiline ? 54 : 36) + familyHeightPx) / 16}rem`,
+              },
+            })}
       >
         {outline && props.dragInGroup !== false ? (
           // One opacity group: the rail and the branch share pixels where they meet, and two
@@ -2075,6 +2137,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </div>
           {multiline ? metaLine : null}
         </ThreadHoverCardTrigger>
+        {family}
       </li>
     );
   }
@@ -2091,7 +2154,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
       )}
-      style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
+      style={{
+        ...sortableRootProps.style,
+        containIntrinsicSize: `auto calc(${cardHeight} + ${familyHeightPx / 16}rem)`,
+      }}
     >
       <ThreadHoverCardTrigger
         card={detailsTooltip}
@@ -2265,6 +2331,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           {metaLine}
         </div>
       </ThreadHoverCardTrigger>
+      {family}
     </li>
   );
 });

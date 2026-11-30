@@ -14,7 +14,7 @@ import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import {
   DndContext,
@@ -41,14 +41,20 @@ import {
 } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   deriveThreadListShelves,
+  filterVisibleThreadListThreads,
   partitionThreadList,
   PROJECT_FOLDER_PREVIEW_COUNT,
   resolveOlderSettledScopes,
+  resolveThreadListSection,
   searchThreadList,
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
-import { activeSortKeys, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  activeSortKeys,
+  sortSettledThreads,
+  toSortableTimestamp,
+} from "@t3tools/client-runtime/state/thread-sort";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import {
   filterSearchableThreads,
@@ -247,6 +253,14 @@ import {
   type SidebarSection,
 } from "./Sidebar.logic";
 import {
+  groupSidebarForkFamilies,
+  isSidebarFamilyOpen,
+  pickSidebarFamilyStatusSource,
+  placeSidebarForkFamily,
+  sidebarFamilyInboxAt,
+  toggleSidebarOpenFamilies,
+} from "./Sidebar.families.logic";
+import {
   createSidebarCollisionDetection,
   createSidebarSortingStrategy,
   restrictBelowSidebarLabel,
@@ -433,6 +447,10 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+const OPEN_FORK_FAMILIES_KEY = "t3code:sidebar:open-fork-families";
+const FamilyKeysSchema = Schema.Array(Schema.String);
+const NO_FAMILY_KEYS: readonly string[] = [];
+const NO_FORKS: readonly EnvironmentThreadShell[] = [];
 
 const inboxReturns = createInboxReturnTracker();
 
@@ -472,6 +490,38 @@ function scrollSidebarToTop(content: HTMLElement | null) {
 
 function threadShellKey(thread: Pick<SidebarThreadSummary, "environmentId" | "id">): string {
   return scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+}
+
+// A family keeps its fork list while the forks are the same shells, so its memoized HQ row
+// skips re-renders when unrelated threads change.
+const forkRowsCache = new Map<string, readonly EnvironmentThreadShell[]>();
+function stableForkRows(
+  hqKey: string,
+  rows: readonly EnvironmentThreadShell[],
+): readonly EnvironmentThreadShell[] {
+  const previous = forkRowsCache.get(hqKey);
+  if (previous?.length === rows.length && previous.every((thread, i) => thread === rows[i])) {
+    return previous;
+  }
+  forkRowsCache.set(hqKey, rows);
+  return rows;
+}
+
+function parksWithHq(
+  hqKey: string | undefined,
+  parkingKey: string,
+  coParkingKeys: ReadonlySet<string> | undefined,
+): boolean {
+  return hqKey !== undefined && (hqKey === parkingKey || coParkingKeys?.has(hqKey) === true);
+}
+
+function forkParentKey(
+  thread: Pick<SidebarThreadSummary, "environmentId" | "lineage">,
+): string | null {
+  const { lineage } = thread;
+  return lineage.relationshipToParent === "fork" && lineage.parentThreadId !== null
+    ? threadShellKey({ environmentId: thread.environmentId, id: lineage.parentThreadId })
+    : null;
 }
 
 const NO_DRAGGED_ORDER: readonly string[] = [];
@@ -526,7 +576,6 @@ function useSidebarThreads(input: {
     folderGroups,
     keepEmptyFolders: keepEmpty,
   } = input;
-  const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
   // Folders already separate the work, so boring mode has no Working shelf.
   const workingShelfEnabled =
     useClientSettings((s) => s.sidebarWorkingShelfEnabled) && folderGroups === null;
@@ -552,6 +601,13 @@ function useSidebarThreads(input: {
     false,
     Schema.Boolean,
   );
+  const [openFamilyKeys, setOpenFamilyKeys] = useLocalStorage(
+    OPEN_FORK_FAMILIES_KEY,
+    NO_FAMILY_KEYS,
+    FamilyKeysSchema,
+  );
+  // The open fork the user closed its auto-opened family on; that family stays closed there.
+  const [familyClosedOnRoute, setFamilyClosedOnRoute] = useState<string | null>(null);
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
@@ -582,6 +638,30 @@ function useSidebarThreads(input: {
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
+  // An open fork is listed under its HQ, so the HQ holds the route's place in sections.
+  const routeHqKey =
+    routeRowThreadKey === null ? null : (partition.hqKeyByForkKey.get(routeRowThreadKey) ?? null);
+  const routeListKey = routeHqKey ?? routeRowThreadKey;
+  const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeListKey;
+  // Closing an auto-opened family lasts until the route moves; coming back opens it again.
+  if (familyClosedOnRoute !== null && familyClosedOnRoute !== routeRowThreadKey) {
+    setFamilyClosedOnRoute(null);
+  }
+  const familyClosedHere =
+    familyClosedOnRoute !== null && familyClosedOnRoute === routeRowThreadKey;
+  const familyForks = (hqKey: string) => partition.rowForksByHqKey.get(hqKey) ?? NO_FORKS;
+  const isFamilyOpen = (hqKey: string) =>
+    isSidebarFamilyOpen({
+      openKeys: openFamilyKeys,
+      hqKey,
+      routeHqKey,
+      closedOnRoute: familyClosedHere,
+    });
+  const withOpenForks = (list: readonly EnvironmentThreadShell[]) =>
+    list.flatMap((thread) => {
+      const key = threadShellKey(thread);
+      return isFamilyOpen(key) ? [thread, ...familyForks(key)] : [thread];
+    });
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -598,7 +678,7 @@ function useSidebarThreads(input: {
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
-    workingRouteThreadKey: routeRowThreadKey,
+    workingRouteThreadKey: routeListKey,
     parkedRouteThreadKey: shelfRouteThreadKey,
     settledLimit: settledVisibleCount,
     isListedSettled: olderSettledShelf.isListed,
@@ -624,22 +704,19 @@ function useSidebarThreads(input: {
           // A closed folder previews nothing; either way the open thread stays listed.
           const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
           const tail = folder.threads.slice(previewCount);
-          const hidden = tail.filter((thread) => threadShellKey(thread) !== routeRowThreadKey);
+          const hidden = tail.filter((thread) => threadShellKey(thread) !== routeListKey);
           const listsAll = showAll || hidden.length === 0;
           return {
             group: folder.group,
             collapsed,
             threads: listsAll
               ? folder.threads
-              : [
-                  ...folder.threads.slice(0, previewCount),
-                  ...routeThreadOnly(tail, routeRowThreadKey),
-                ],
+              : [...folder.threads.slice(0, previewCount), ...routeThreadOnly(tail, routeListKey)],
             hiddenThreads: listsAll ? EMPTY_THREADS : hidden,
             canShowLess: showAll && hidden.length > 0,
           };
         });
-  const orderedThreads = [
+  const orderedThreads = withOpenForks([
     ...pinnedThreads,
     ...(projectFolders === null
       ? activeThreads
@@ -647,7 +724,7 @@ function useSidebarThreads(input: {
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
-  ];
+  ]);
   const sectionByThreadKey = new Map<string, SidebarSection>();
   for (const [list, section] of [
     [pinnedThreads, "pinned"],
@@ -667,6 +744,7 @@ function useSidebarThreads(input: {
       ...workingThreads,
       ...snoozedThreads,
       ...settledThreads,
+      ...partition.forkThreads,
     ],
     settledVisibleCount,
     settledCount,
@@ -697,10 +775,32 @@ function useSidebarThreads(input: {
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
+    routeListKey,
+    familyForks,
+    isFamilyOpen,
+    toggleFamily: (hqKey: string) => {
+      const open = isFamilyOpen(hqKey);
+      const known = new Set(threads.map(threadShellKey));
+      setOpenFamilyKeys((current) =>
+        toggleSidebarOpenFamilies(current, hqKey, !open, (key) => known.has(key)),
+      );
+      if (hqKey === routeHqKey) setFamilyClosedOnRoute(open ? routeRowThreadKey : null);
+    },
     orderedThreadKeys: orderedThreads.map(threadShellKey),
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
-    settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
-    snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
+    // A fork row's menu still offers the way back out of its own park.
+    settledThreadKeys: new Set([
+      ...settledThreads.map(threadShellKey),
+      ...partition.forkThreads
+        .filter((thread) => thread.settledOverride === "settled")
+        .map(threadShellKey),
+    ]),
+    snoozedThreadKeys: new Set([
+      ...snoozedThreads.map(threadShellKey),
+      ...partition.forkThreads
+        .filter((thread) => effectiveSnoozed(thread, { now: partition.snoozeNow }))
+        .map(threadShellKey),
+    ]),
     sectionByThreadKey,
     pinnedKeys: pinnedThreads.map(threadShellKey),
     activeKeys: activeThreads.map(threadShellKey),
@@ -732,77 +832,152 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   } = input;
   const preciseNow = new Date().toISOString();
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
-  // Availability gates dragging only; sorting stays consistent across clients.
-  const partition = partitionThreadList({
-    threads,
-    now: preciseNow,
+  const visible = filterVisibleThreadListThreads(threads, {
     scopedProjectKeys,
     delegatedUnderParent,
+  });
+  const families = groupSidebarForkFamilies(visible, threadShellKey, forkParentKey);
+  const rowForksByHqKey = new Map<string, readonly EnvironmentThreadShell[]>();
+  const dropOverride = (
+    thread: EnvironmentThreadShell,
+    threadKey: string,
+  ): { readonly section: SidebarSection; readonly thread: EnvironmentThreadShell } | null => {
+    if (optimisticDrop?.key !== threadKey) return null;
+    const projected = applySidebarThreadDrop(
+      thread,
+      optimisticDrop.section,
+      optimisticDrop.occurredAt,
+      optimisticDrop.assignedKeys.get(threadKey),
+    );
+    const grouped = optimisticDrop.group
+      ? { ...projected, group: optimisticDrop.group.to }
+      : projected;
+    const section: SidebarSection =
+      optimisticDrop.section === "pinned"
+        ? "pinned"
+        : optimisticDrop.section === "settled"
+          ? "settled"
+          : workingShelfEnabled && !grouped.group && isThreadWorking(projected)
+            ? "working"
+            : "active";
+    return {
+      section,
+      thread: optimisticDrop.clearsSnooze
+        ? grouped
+        : { ...grouped, snoozedAt: thread.snoozedAt, snoozedUntil: thread.snoozedUntil },
+    };
+  };
+  // An HQ's section follows its whole family; its forks are listed under it, not as rows.
+  const familyOverride = (
+    thread: EnvironmentThreadShell,
+    threadKey: string,
+  ): { readonly section: SidebarSection; readonly thread: EnvironmentThreadShell } | null => {
+    const dropped = dropOverride(thread, threadKey);
+    const forks = families.forksByHqKey.get(threadKey);
+    if (forks === undefined) return dropped;
+    const placed = dropped?.thread ?? thread;
+    const configLoaded = serverConfigs.has(thread.environmentId);
+    const isSnoozed = configLoaded && effectiveSnoozed(thread, { now: preciseNow });
+    const isSettled = configLoaded && thread.settledOverride === "settled";
+    const isPinned = thread.pinnedAt != null;
+    const hqSection =
+      dropped?.section ??
+      resolveThreadListSection({
+        snoozed: isSnoozed,
+        settled: isSettled,
+        pinned: isPinned,
+        working:
+          !isSnoozed &&
+          !isSettled &&
+          !isPinned &&
+          workingShelfEnabled &&
+          inboxObservation.isWorking(thread),
+      });
+    const family = placeSidebarForkFamily({
+      hq: placed,
+      hqSection,
+      forks,
+      isWorking: inboxObservation.isWorking,
+      workingShelfEnabled,
+    });
+    if (family.rowForks.length > 0) {
+      rowForksByHqKey.set(
+        threadKey,
+        stableForkRows(
+          threadKey,
+          family.rowForks.toSorted(
+            (left, right) =>
+              (toSortableTimestamp(right.createdAt) ?? 0) -
+              (toSortableTimestamp(left.createdAt) ?? 0),
+          ),
+        ),
+      );
+    }
+    // A dropped family stays where it landed until the server answers.
+    return { section: dropped?.section ?? family.section, thread: placed };
+  };
+  // A fork's return lifts its family in the inbox, as the thread's own return would.
+  const inboxReturnedAt = (thread: EnvironmentThreadShell) => {
+    const forks = rowForksByHqKey.get(threadShellKey(thread));
+    const own = inboxObservation.returnedAt(thread);
+    return forks === undefined
+      ? own
+      : Math.max(own ?? 0, sidebarFamilyInboxAt(forks, inboxObservation.returnedAt));
+  };
+  // Availability gates dragging only; sorting stays consistent across clients.
+  const partition = partitionThreadList({
+    threads: visible,
+    now: preciseNow,
     snoozeEnvironmentIds: serverConfigs,
     settlementEnvironmentIds: serverConfigs,
     workingShelfEnabled,
     sortActiveBySend,
     isWorking: inboxObservation.isWorking,
-    inboxReturnAt: inboxObservation.returnedAt,
-    overrideThread:
-      optimisticDrop === null
-        ? undefined
-        : (thread, threadKey) => {
-            if (optimisticDrop.key !== threadKey) return null;
-            const projected = applySidebarThreadDrop(
-              thread,
-              optimisticDrop.section,
-              optimisticDrop.occurredAt,
-              optimisticDrop.assignedKeys.get(threadKey),
-            );
-            const grouped = optimisticDrop.group
-              ? { ...projected, group: optimisticDrop.group.to }
-              : projected;
-            const section: SidebarSection =
-              optimisticDrop.section === "pinned"
-                ? "pinned"
-                : optimisticDrop.section === "settled"
-                  ? "settled"
-                  : workingShelfEnabled && !grouped.group && isThreadWorking(projected)
-                    ? "working"
-                    : "active";
-            return {
-              section,
-              thread: optimisticDrop.clearsSnooze
-                ? grouped
-                : { ...grouped, snoozedAt: thread.snoozedAt, snoozedUntil: thread.snoozedUntil },
-            };
-          },
+    // Read after every thread is placed, so each HQ's forks are known by then.
+    inboxReturnAt: inboxReturnedAt,
+    overrideThread: familyOverride,
   });
+  for (const key of forkRowsCache.keys()) {
+    if (!rowForksByHqKey.has(key)) forkRowsCache.delete(key);
+  }
+  const withoutForks = (list: readonly EnvironmentThreadShell[]) =>
+    families.hqKeyByForkKey.size === 0
+      ? list
+      : list.filter((thread) => !families.hqKeyByForkKey.has(threadShellKey(thread)));
   const draggableThreadKeys = resolveSidebarReorderableThreadKeys({
-    threads: partition.visibleThreads,
+    threads: visible,
     serverConfigs,
     connectedEnvironmentIds: input.connectedEnvironmentIds,
   });
+  const pinnedThreads = withoutForks(partition.pinnedThreads);
+  const activeThreads = withoutForks(partition.activeThreads);
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
-        ? partition.pinnedThreads
+        ? pinnedThreads
         : orderItemsByPreferredIds({
-            items: partition.pinnedThreads,
+            items: pinnedThreads,
             preferredIds: optimisticDrop.order,
             getId: threadShellKey,
           }),
     draggableThreadKeys,
     activeThreads:
       optimisticDrop?.section !== "active" || optimisticDrop.order === null
-        ? partition.activeThreads
+        ? activeThreads
         : orderItemsByPreferredIds({
-            items: partition.activeThreads,
+            items: activeThreads,
             preferredIds: optimisticDrop.order,
             getId: threadShellKey,
           }),
-    workingThreads: partition.workingThreads,
-    snoozedThreads: partition.snoozedThreads,
-    settledThreads: partition.settledThreads,
+    workingThreads: withoutForks(partition.workingThreads),
+    snoozedThreads: withoutForks(partition.snoozedThreads),
+    settledThreads: withoutForks(partition.settledThreads),
     visibleThreads: partition.visibleThreads,
+    hqKeyByForkKey: families.hqKeyByForkKey,
+    rowForksByHqKey,
+    forkThreads: [...families.forksByHqKey.values()].flat(),
     snoozeNow: preciseNow,
-    inboxReturnAt: inboxObservation.returnedAt,
+    inboxReturnAt: inboxReturnedAt,
   };
 }
 
@@ -1466,6 +1641,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
+    routeListKey,
+    hqKeyByForkKey,
+    familyForks,
+    isFamilyOpen,
+    toggleFamily,
     orderedThreadKeys: allOrderedThreadKeys,
     threadByKey,
     settledThreadKeys,
@@ -1494,6 +1674,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
+  const toggleFamilyStable = useStableCallback(toggleFamily);
 
   const setThreadGroups = useSetThreadGroups();
   const logicalProjectKeys = new Map(
@@ -1822,6 +2003,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
   const handleThreadClickStable = useStableCallback(handleThreadClick);
 
+  // Stable, so the settle handler every row gets keeps its identity across thread updates.
+  const forkHqKey = useStableCallback((threadKey: string) => hqKeyByForkKey.get(threadKey));
   // Snapshot navigation before partition mutation; background parks use a null plan.
   const planForwardNavigation = (
     threadKey: string,
@@ -1846,7 +2029,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return thread &&
               !settledKeys.has(key) &&
               !snoozedKeys.has(key) &&
-              !coParkingKeys?.has(key)
+              !coParkingKeys?.has(key) &&
+              // An HQ's forks park with it.
+              !parksWithHq(forkHqKey(key), threadKey, coParkingKeys)
               ? [scopeThreadRef(thread.environmentId, thread.id)]
               : [];
           });
@@ -1867,6 +2052,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     };
   };
 
+  // Settling an HQ settles the forks listed under it too. They go first, so the family never
+  // drops into the inbox between the two; an HQ already settled keeps its settle (and its Undo).
+  const settleFamily = useStableCallback(async (threadRef: ScopedThreadRef) => {
+    const threadKey = scopedThreadKey(threadRef);
+    const forkResults = await Promise.all(
+      familyForks(threadKey)
+        .filter((fork) => fork.settledOverride !== "settled")
+        .map((fork) => settleThread(scopeThreadRef(fork.environmentId, fork.id))),
+    );
+    const failure = forkResults.find((result) => result._tag === "Failure");
+    if (failure !== undefined) return failure;
+    const hq = threadByKeyRef.current.get(threadKey);
+    // A snoozed one still settles, which ends the snooze.
+    return hq?.settledOverride === "settled" && hq.snoozedUntil == null
+      ? AsyncResult.success(undefined)
+      : settleThread(threadRef);
+  });
   const attemptSettle = (
     threadRef: ScopedThreadRef,
     opts: { coSettlingKeys?: ReadonlySet<string> } = {},
@@ -1877,7 +2079,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       settlingThreadKeysRef.current.add(threadKey);
       const navigateAfterSettle = planForwardNavigation(threadKey, opts.coSettlingKeys);
       if (navigateAfterSettle) departRouteThread(threadKey);
-      const result = await settleThread(threadRef);
+      const result = await settleFamily(threadRef);
       settlingThreadKeysRef.current.delete(threadKey);
       if (result._tag === "Failure") {
         stayOnRouteThread(threadKey);
@@ -1918,11 +2120,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's list order in the module-level advanceToNextThread registry
   useEffect(() => registerAdvanceToNextThread(planNextThreadStable), [planNextThreadStable]);
+  // A settled HQ with forks still listed takes Settle, which settles them.
+  const takesSettle = (thread: EnvironmentThreadShell) =>
+    thread.settledOverride !== "settled" || familyForks(threadShellKey(thread)).length > 0;
   const settleThreads = (threadKeys: readonly string[]) => {
     const coSettlingKeys = new Set(threadKeys);
     for (const threadKey of threadKeys) {
       const thread = threadByKeyRef.current.get(threadKey);
-      if (!thread || thread.settledOverride === "settled") continue;
+      if (!thread || !takesSettle(thread)) continue;
+      // Its HQ, settling too, settles it.
+      if (coSettlingKeys.has(forkHqKey(threadKey) ?? "")) continue;
       attemptSettle(scopeThreadRef(thread.environmentId, thread.id), { coSettlingKeys });
     }
   };
@@ -2605,7 +2812,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           settlingThreadKeysRef.current.add(activeKey);
           const navigateAfterSettle = planForwardNavigation(activeKey);
           if (navigateAfterSettle) departRouteThread(activeKey);
-          const settled = await run(settleThread(threadRef), gt`Failed to settle thread`).finally(
+          const settled = await run(settleFamily(threadRef), gt`Failed to settle thread`).finally(
             () => settlingThreadKeysRef.current.delete(activeKey),
           );
           if (
@@ -2793,9 +3000,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const thread = threadByKeyRef.current.get(threadKey);
         return thread ? [thread] : [];
       });
-      const settlingThreads = selectedThreads.filter(
-        (thread) => thread.settledOverride !== "settled",
-      );
+      const settlingThreads = selectedThreads.filter(takesSettle);
       const canSnoozeSelection = selectedThreads.every(
         (thread) =>
           serverConfigs.has(thread.environmentId) &&
@@ -2911,7 +3116,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   const current = threadByKeyRef.current.get(
                     scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
                   );
-                  return current && current.settledOverride !== "settled" ? [current] : [];
+                  return current && takesSettle(current) ? [current] : [];
                 })
               : selectedThreads;
       if (clicked.value === "settle" && actionTargets.length === 0) return;
@@ -3133,6 +3338,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const isSettled = settledThreadKeysRef.current.has(threadKey);
         const isSnoozed = snoozedThreadKeysRef.current.has(threadKey);
         const isPinned = thread.pinnedAt != null;
+        // Pin and snooze act on a fork's HQ; a fork keeps only the way back out of either.
+        const isFamilyFork = hqKeyByForkKey.has(threadKey);
         const snoozePresets = resolveSnoozePresets(
           new Date(),
           timestampFormat,
@@ -3186,14 +3393,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 threadCanStartHandoff(thread.handoff) &&
                 readCanMoveThreads(threadRef.environmentId),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-              canRename: !fromSearch,
+              // Fork rows have no inline title editor.
+              canRename: !fromSearch && !isFamilyFork,
               canPopout: threadPopoutWindowsEnabled && threadPopoutsSupported,
               isPoppedOut: wasPoppedOut,
               supports: {
                 settlement: configLoaded,
                 autoSettleOptOut: supportsAutoSettleOptOut,
-                snooze: configLoaded,
-                pinning: configLoaded,
+                snooze: configLoaded && (!isFamilyFork || isSnoozed),
+                pinning: configLoaded && (!isFamilyFork || isPinned),
                 titleRegeneration: configLoaded,
               },
               snoozePresets,
@@ -3980,7 +4188,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 settledOrder={draggedSettledOrder}
                 settledExpanded={settledShelfExpanded}
                 settledVisibleCount={settledVisibleCount}
-                routeThreadKey={routeRowThreadKey}
+                routeThreadKey={routeListKey}
                 snoozedThreadCount={snoozedThreads.length}
               >
                 <ul
@@ -4015,6 +4223,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
                       const outline = outlines.get(threadKey);
+                      const forks = familyForks(threadKey);
+                      const familyOpen = forks.length > 0 && isFamilyOpen(threadKey);
+                      // The open fork, when it is one of this HQ's.
+                      const familyActiveKey =
+                        routeRowThreadKey !== threadKey && routeListKey === threadKey
+                          ? routeRowThreadKey
+                          : null;
                       const rowVariant = outline
                         ? "outline"
                         : folderRow
@@ -4129,6 +4344,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onUnpin={attemptUnpin}
                           onAcknowledgeWoke={acknowledgeWoke}
                           onFileDropThreads={handleThreadFileDrop}
+                          familyForks={forks.length > 0 ? forks : undefined}
+                          familyOpen={familyOpen}
+                          onToggleFamily={toggleFamilyStable}
+                          familyStatusFrom={
+                            forks.length > 0 && !familyOpen
+                              ? pickSidebarFamilyStatusSource(thread, forks)
+                              : null
+                          }
+                          familyActiveKey={familyOpen ? familyActiveKey : null}
+                          familyRevealRef={
+                            familyOpen && familyActiveKey !== null ? revealActiveRow : undefined
+                          }
+                          familyJumpLabelByKey={familyOpen && showJumpHints ? jumpLabelByKey : null}
                         />
                       );
                     };
