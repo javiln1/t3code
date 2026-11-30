@@ -13267,5 +13267,8 @@
   "b6a3887f9f88accc": ["Mixto · conectado en ", ["count"], " de ", ["total"]],
   "48f84d1e9a268072": ["Mixto · sesión iniciada en ", ["count"], " de ", ["total"]],
   "e093287cf174e3bb": "Sin permiso para cambiarlo",
-  "2b2a670d42a82cb0": "Desactivado"
+  "2b2a670d42a82cb0": "Desactivado",
+  "156bb83d06897e7f": [["count", "plural", { "one": [["count"], " fork"], "other": [["count"], " forks"] }]],
+  "ecf5715b7ff810df": "Forks",
+  "f29a0522602b3826": [["status"], " in a fork"]
 }

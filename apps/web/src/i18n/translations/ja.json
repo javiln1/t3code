@@ -13343,5 +13343,8 @@
   "b6a3887f9f88accc": ["混在 · 接続済み ", ["count"], " / ", ["total"]],
   "48f84d1e9a268072": ["混在 · サインイン済み ", ["count"], " / ", ["total"]],
   "e093287cf174e3bb": "変更する権限がありません",
-  "2b2a670d42a82cb0": "オフ"
+  "2b2a670d42a82cb0": "オフ",
+  "156bb83d06897e7f": [["count", "plural", { "one": [["count"], " fork"], "other": [["count"], " forks"] }]],
+  "ecf5715b7ff810df": "Forks",
+  "f29a0522602b3826": [["status"], " in a fork"]
 }
