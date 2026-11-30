@@ -23147,5 +23147,10 @@
   "66825eec862c9c1c": "Turn on only what you want to try. You can turn any of them off here later.",
   "454bb336dd9f898e": "Go back",
   "0cba1f5dd57f69fe": "I understand",
-  "7fb7ec3e37bcad13": "Couldn't save. Try again."
+  "7fb7ec3e37bcad13": "Couldn't save. Try again.",
+  "156bb83d06897e7f": [
+    ["count", "plural", { "one": [["count"], " fork"], "other": [["count"], " forks"] }]
+  ],
+  "ecf5715b7ff810df": "Forks",
+  "f29a0522602b3826": [["status"], " in a fork"]
 }

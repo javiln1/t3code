@@ -23555,5 +23555,10 @@
   "66825eec862c9c1c": "N’activez que ce que vous voulez essayer. Vous pourrez les désactiver ici plus tard.",
   "454bb336dd9f898e": "Retour",
   "0cba1f5dd57f69fe": "J’ai compris",
-  "7fb7ec3e37bcad13": "Impossible d’enregistrer. Réessayez."
+  "7fb7ec3e37bcad13": "Impossible d’enregistrer. Réessayez.",
+  "156bb83d06897e7f": [
+    ["count", "plural", { "one": [["count"], " fork"], "other": [["count"], " forks"] }]
+  ],
+  "ecf5715b7ff810df": "Forks",
+  "f29a0522602b3826": [["status"], " in a fork"]
 }
