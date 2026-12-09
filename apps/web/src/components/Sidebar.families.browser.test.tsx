@@ -14,7 +14,8 @@ import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../test/render";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
-import { useProjects, useQuietThreadShells } from "../state/entities";
+import { useProjects, useQuietThreadShells, useServerConfigs } from "../state/entities";
+import type { EnvironmentServerConfig } from "@t3tools/client-runtime/state/entities";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
@@ -204,5 +205,50 @@ describe("sidebar fork families", () => {
     await userEvent.click(shelf);
     await expect.element(screen.getByText("Lead pipeline").first()).toBeInTheDocument();
     await expect.element(screen.getByRole("button", { name: "1 fork" })).toBeInTheDocument();
+  });
+
+  it("moves a snoozed fork to the Snoozed shelf and shows Snooze/Settle on active fork rows", async () => {
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    try {
+      await using screen = await renderSidebar(
+        [
+          shell("hq", "Lead pipeline"),
+          shell("active", "Closers in dialer", { forkOf: "hq" }),
+          shell("snoozed", "Diamond views", {
+            forkOf: "hq",
+            snoozedAt: "2026-01-01T00:00:00.000Z",
+            snoozedUntil: "2099-01-01T00:00:00.000Z",
+          }),
+        ],
+        null,
+      );
+      const forksLine = screen.getByRole("button", { name: "1 fork" });
+      await expect.element(forksLine).toBeInTheDocument();
+      await userEvent.click(forksLine);
+      const forkRow = screen
+        .getByTestId("sidebar-fork-row")
+        .filter({ hasText: "Closers in dialer" });
+      await expect
+        .element(forkRow.getByRole("button", { name: "Snooze thread" }))
+        .toBeInTheDocument();
+      await expect
+        .element(forkRow.getByRole("button", { name: "Settle thread" }))
+        .toBeInTheDocument();
+      expect(screen.getByText("Diamond views").elements()).toHaveLength(0);
+
+      const shelf = screen.getByRole("button", { name: /Snoozed/ });
+      await expect.element(shelf).toBeInTheDocument();
+      await userEvent.click(shelf);
+      await expect.element(screen.getByText("Diamond views")).toBeInTheDocument();
+    } finally {
+      vi.mocked(useServerConfigs).mockReset();
+    }
   });
 });

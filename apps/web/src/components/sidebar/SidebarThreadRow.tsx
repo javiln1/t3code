@@ -472,7 +472,7 @@ function SidebarThreadTooltip({
   );
 }
 
-function SnoozeMenuButton(props: {
+export function SnoozeMenuButton(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSnooze: (preset: Pick<SnoozePreset, "snoozedUntil">) => void;
@@ -1820,9 +1820,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         revealRef={props.familyRevealRef}
         jumpLabelByKey={props.familyJumpLabelByKey ?? null}
         inFolder={variant === "folder" || variant === "folder-multiline"}
+        settlementSupported={props.settlementSupported && canTriageThread}
+        snoozeSupported={props.snoozeSupported && canTriageThread}
+        timestampFormat={props.timestampFormat}
         onThreadClick={onThreadClick}
         onThreadActivate={onThreadActivate}
         onContextMenu={onContextMenu}
+        onSettle={onSettle}
+        onSnooze={onSnooze}
       />
     ) : null;
 

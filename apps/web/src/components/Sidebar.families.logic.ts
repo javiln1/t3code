@@ -96,8 +96,12 @@ function sidebarFamilyCallAt(thread: FamilyThread): number | null {
     : null;
 }
 
-/** A settled fork is finished and leaves its family's rows, until it needs the user again. */
-function isSidebarForkActive(fork: FamilyThread): boolean {
+/** A settled or snoozed fork leaves its family's rows until it wakes or needs the user again. */
+function isSidebarForkActive<T extends FamilyThread>(
+  fork: T,
+  isSnoozed?: (thread: T) => boolean,
+): boolean {
+  if (isSnoozed?.(fork)) return false;
   if (fork.settledOverride !== "settled") return true;
   const callAt = sidebarFamilyCallAt(fork);
   const settledAt = timestampMs(fork.settledAt);
@@ -115,10 +119,11 @@ export function placeSidebarForkFamily<T extends FamilyThread>(input: {
   readonly hqSection: SidebarSection;
   readonly forks: readonly T[];
   readonly isWorking: (thread: T) => boolean;
+  readonly isSnoozed?: (thread: T) => boolean;
   readonly workingShelfEnabled: boolean;
 }): { readonly section: SidebarSection; readonly rowForks: readonly T[] } {
-  const { hq, hqSection, isWorking } = input;
-  const rowForks = input.forks.filter(isSidebarForkActive);
+  const { hq, hqSection, isWorking, isSnoozed } = input;
+  const rowForks = input.forks.filter((fork) => isSidebarForkActive(fork, isSnoozed));
   const place = (section: SidebarSection) => ({ section, rowForks });
   if (rowForks.length === 0 || hqSection === "pinned") return place(hqSection);
   const rankOf = (thread: T) => (isWorking(thread) ? "working" : resolveSidebarFamilyRank(thread));
@@ -224,7 +229,8 @@ export function pickSidebarFamilyStatusSource<
  */
 export function resolveLineageForkLabel(
   thread: OrchestrationV2ThreadShell | null | undefined,
-): "settled" | "needs-you" | "waiting" | null {
+  nowMs?: number,
+): "settled" | "snoozed" | "needs-you" | "waiting" | null {
   // Side chats and workflow steps are forks that live inside another view.
   if (thread?.lineage.relationshipToParent !== "fork" || !isListedThreadLineage(thread.lineage)) {
     return null;
@@ -247,6 +253,13 @@ export function resolveLineageForkLabel(
   // A question or approval keeps the run "running" in Lineage, but it waits on the user.
   if (thread.pendingRuntimeRequest != null) return "needs-you";
   if (thread.settledOverride === "settled" && !newSinceSettle) return "settled";
+  const snoozedUntil = ms(thread.snoozedUntil);
+  const snoozedAt = ms(thread.snoozedAt);
+  const failedAt = thread.status === "failed" ? ms(thread.latestRunCompletedAt) : null;
+  const failedSinceSnooze = failedAt !== null && (snoozedAt === null || failedAt > snoozedAt);
+  if (snoozedUntil !== null && nowMs !== undefined && snoozedUntil > nowMs && !failedSinceSnooze) {
+    return "snoozed";
+  }
   // Parked on its own background work, as the sidebar's "Waiting" reads it.
   if (
     backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
