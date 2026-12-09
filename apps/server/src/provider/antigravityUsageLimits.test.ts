@@ -58,6 +58,7 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   readonly script: string;
   readonly version?: string | null;
   readonly signedIn?: boolean;
+  readonly environment?: NodeJS.ProcessEnv;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -76,7 +77,7 @@ const probeWith = Effect.fn("probeWith")(function* (input: {
   const usage = yield* makeAntigravityUsageProbe({
     profileDirectory,
     authMethod: "oauth-personal",
-    environment: { PATH: "/usr/bin:/bin" },
+    environment: { PATH: "/usr/bin:/bin", ...input.environment },
     executable: Effect.succeed({
       executablePath,
       version: input.version === undefined ? "1.5.22" : input.version,
@@ -123,6 +124,28 @@ describe("Antigravity usage limits", () => {
             usedPercent: 0,
             windowDurationMins: 300,
           },
+        ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("falls back to the OS keyring home when no profile token file exists", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const limits = yield* probeWith({
+          signedIn: false,
+          environment: { HOME: "/home/keyring-user" },
+          script: [
+            `[ "$HOME" = "/home/keyring-user" ] || exit 7`,
+            `[ -z "\${SSH_CONNECTION:-}" ] || exit 8`,
+            `[ -z "\${AGY_ACP_FORCE_FILE_STORAGE:-}" ] || exit 9`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        expect(limits.unavailable).toBeUndefined();
+        expect(limits.windows.map((window) => window.id)).toEqual([
+          "gemini-5h",
+          "gemini-weekly",
+          "3p-5h",
         ]);
       }).pipe(Effect.scoped),
     );
