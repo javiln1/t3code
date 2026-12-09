@@ -1,18 +1,28 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  canSnooze,
+  hasQueuedTurnStart,
+  QUEUED_TURN_START_GRACE_MS,
+  type SnoozePreset,
+} from "@t3tools/client-runtime/state/thread-settled";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
-import { msg, part, plural, useGT, useMessages, type Msg } from "gt-react";
-import { ChevronRightIcon, GitForkIcon } from "lucide-react";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
+import { msg, part, plural, T, useGT, useMessages, type Msg } from "gt-react";
+import { CheckIcon, ChevronRightIcon, GitForkIcon } from "lucide-react";
 import {
   memo,
+  useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 
 import { contextMenuSourceOf } from "../../contextMenuSource";
+import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { useThreadShell } from "../../state/entities";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import type { SidebarThreadSummary } from "../../types";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import {
@@ -21,7 +31,12 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import { resolveSidebarRowAccessibility } from "../Sidebar.logic";
 // Used at render only, so the import cycle with the row that renders this family is safe.
-import { JumpHintBadge, RelativeTimeLabel, TopStatusIcon } from "./SidebarThreadRow";
+import {
+  JumpHintBadge,
+  RelativeTimeLabel,
+  SnoozeMenuButton,
+  TopStatusIcon,
+} from "./SidebarThreadRow";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 
 /** The block's rendered height in px (h-7 line, h-8 rows, gap-0.5, pb-0.5), for content-visibility hints. */
@@ -77,6 +92,14 @@ type ForkRowHandlers = {
     position: { x: number; y: number },
     source: ContextMenuSource,
   ) => void;
+  readonly onSettle: (threadRef: ScopedThreadRef) => void;
+  readonly onSnooze: (
+    threadRef: ScopedThreadRef,
+    preset: Pick<SnoozePreset, "snoozedUntil">,
+  ) => void;
+  readonly settlementSupported: boolean;
+  readonly snoozeSupported: boolean;
+  readonly timestampFormat: TimestampFormat;
 };
 
 /**
@@ -147,9 +170,14 @@ export const SidebarForkFamily = memo(function SidebarForkFamily(
                 isActive={isActive}
                 revealRef={isActive ? props.revealRef : undefined}
                 jumpLabel={props.jumpLabelByKey?.get(key) ?? null}
+                settlementSupported={props.settlementSupported}
+                snoozeSupported={props.snoozeSupported}
+                timestampFormat={props.timestampFormat}
                 onThreadClick={props.onThreadClick}
                 onThreadActivate={props.onThreadActivate}
                 onContextMenu={props.onContextMenu}
+                onSettle={props.onSettle}
+                onSnooze={props.onSnooze}
               />
             );
           })}
@@ -168,7 +196,8 @@ const SidebarForkRow = memo(function SidebarForkRow(
     jumpLabel: string | null;
   },
 ) {
-  const { onThreadActivate, onThreadClick, onContextMenu } = props;
+  const { onThreadActivate, onThreadClick, onContextMenu, onSettle, onSnooze } = props;
+  const gt = useGT();
   const messages = useMessages();
   const thread =
     useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ?? props.thread;
@@ -176,6 +205,30 @@ const SidebarForkRow = memo(function SidebarForkRow(
   const threadKey = scopedThreadKey(threadRef);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const intentPrefetch = useThreadIntentPrefetch(threadRef);
+  const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
+  const [snoozeGateClock, setSnoozeGateClock] = useState(() => ({
+    thread,
+    now: new Date().toISOString(),
+  }));
+  if (snoozeGateClock.thread !== thread) {
+    setSnoozeGateClock({ thread, now: new Date().toISOString() });
+  }
+  const snoozeGateNow = snoozeGateClock.now;
+  const snoozeGateExpiryMs = hasQueuedTurnStart(thread, { now: snoozeGateNow })
+    ? Date.parse(thread.latestUserMessageAt ?? "") + QUEUED_TURN_START_GRACE_MS
+    : Number.NaN;
+  const snoozeGateOpensAt =
+    Number.isFinite(snoozeGateExpiryMs) && snoozeGateExpiryMs > Date.parse(snoozeGateNow)
+      ? snoozeGateExpiryMs + 50
+      : null;
+  const snoozeGateOpened = useDeadlinePassed(snoozeGateOpensAt);
+  if (snoozeGateOpened && snoozeGateOpensAt !== null) {
+    setSnoozeGateClock({ thread, now: new Date(snoozeGateOpensAt).toISOString() });
+  }
+  const showSnoozeButton = props.snoozeSupported && canSnooze(thread, { now: snoozeGateNow });
+  if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
+  const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
+  const showHoverControls = props.settlementSupported || showSnoozeButton;
   const status = resolveSidebarRowStatus({
     ...thread,
     lastVisitedAt: thread.lastVisitedAt ?? undefined,
@@ -197,6 +250,15 @@ const SidebarForkRow = memo(function SidebarForkRow(
     event.preventDefault();
     onThreadActivate(threadRef);
   };
+  const handleSettleClick = (event: ReactMouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onSettle(threadRef);
+  };
+  const handleSnoozePreset = (preset: Pick<SnoozePreset, "snoozedUntil">) => {
+    onSnooze(threadRef, preset);
+  };
+  const jumpLabel = snoozeMenuOpen ? null : props.jumpLabel;
   return (
     <li className="list-none">
       <div
@@ -211,7 +273,7 @@ const SidebarForkRow = memo(function SidebarForkRow(
         aria-label={accessibility.label}
         aria-current={accessibility.current}
         className={cn(
-          "flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          "group/sidebar-fork-row flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           props.isActive
             ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
             : isSelected
@@ -238,17 +300,67 @@ const SidebarForkRow = memo(function SidebarForkRow(
         <span className="min-w-0 flex-1 truncate" dir={textDirection(thread.title)}>
           {thread.title}
         </span>
-        {props.jumpLabel ? (
-          <JumpHintBadge label={props.jumpLabel} />
-        ) : needsYou ? (
-          <span aria-hidden className={cn("shrink-0 text-xs font-medium", statusClassName)}>
-            {messages(NEEDS_YOU)}
+        <span className="group/sidebar-fork-slot relative ml-auto flex h-5 shrink-0 items-stretch justify-end text-xs">
+          <span
+            className={cn(
+              "flex items-center self-center justify-self-end",
+              showHoverControls &&
+                "group-has-[:focus-visible]/sidebar-fork-slot:absolute group-has-[:focus-visible]/sidebar-fork-slot:right-0 group-has-[:focus-visible]/sidebar-fork-slot:opacity-0 group-any-hover/sidebar-fork-row:absolute group-any-hover/sidebar-fork-row:right-0 group-any-hover/sidebar-fork-row:opacity-0",
+              snoozeMenuOpen && "absolute right-0 opacity-0",
+            )}
+          >
+            {jumpLabel ? (
+              <JumpHintBadge label={jumpLabel} />
+            ) : needsYou ? (
+              <span aria-hidden className={cn("shrink-0 text-xs font-medium", statusClassName)}>
+                {messages(NEEDS_YOU)}
+              </span>
+            ) : (
+              <span className="shrink-0 text-xs text-secondary-label tabular-nums">
+                <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+              </span>
+            )}
           </span>
-        ) : (
-          <span className="shrink-0 text-xs text-secondary-label tabular-nums">
-            <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
-          </span>
-        )}
+          {showHoverControls ? (
+            <span
+              className={cn(
+                "pointer-events-none absolute inset-y-0 right-0 -mr-1 flex items-stretch opacity-0 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:static has-[:focus-visible]:opacity-100 group-any-hover/sidebar-fork-row:pointer-events-auto group-any-hover/sidebar-fork-row:static group-any-hover/sidebar-fork-row:opacity-100",
+                snoozeMenuOpen && "pointer-events-auto static opacity-100",
+              )}
+            >
+              {showSnoozeButton ? (
+                <SnoozeMenuButton
+                  open={snoozeMenuOpen}
+                  onOpenChange={setSnoozeMenuOpen}
+                  onSnooze={handleSnoozePreset}
+                  timestampFormat={props.timestampFormat}
+                  environmentId={thread.environmentId}
+                />
+              ) : null}
+              {props.settlementSupported ? (
+                <SharedTooltipTrigger
+                  side="right"
+                  render={
+                    <button
+                      type="button"
+                      aria-label={gt`Settle thread`}
+                      onClick={handleSettleClick}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:text-foreground"
+                    />
+                  }
+                  label={
+                    <>
+                      <T>Settle thread</T>
+                    </>
+                  }
+                >
+                  <CheckIcon className="size-3.5" />
+                </SharedTooltipTrigger>
+              ) : null}
+            </span>
+          ) : null}
+        </span>
       </div>
     </li>
   );

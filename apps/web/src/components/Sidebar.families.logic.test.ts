@@ -347,12 +347,72 @@ describe("resolveLineageForkLabel", () => {
     expect(label({ ...settled, pendingBackgroundTasks })).toBe("settled");
   });
 
+  it("leaves a snoozed fork out of active rows until it wakes", () => {
+    const snoozedFork = fork("snoozed", { ...stopped(10), ...snoozedBy(10) });
+    const placed = placeSidebarForkFamily({
+      hq: thread("hq", settledBy(0)),
+      hqSection: "settled",
+      forks: [snoozedFork],
+      isWorking: () => false,
+      isSnoozed: (t) => t.id === snoozedFork.id,
+      workingShelfEnabled: true,
+    });
+    expect(placed.rowForks).toEqual([]);
+    expect(placed.section).toBe("settled");
+
+    const woken = placeSidebarForkFamily({
+      hq: thread("hq", settledBy(0)),
+      hqSection: "settled",
+      forks: [snoozedFork],
+      isWorking: () => false,
+      isSnoozed: () => false,
+      workingShelfEnabled: true,
+    });
+    expect(woken.rowForks.map((f) => f.id)).toEqual([snoozedFork.id]);
+    expect(woken.section).toBe("active");
+  });
+
   it("leaves working and failed forks, subagents and side chats to their usual words", () => {
     expect(label({ status: "running" })).toBeNull();
     expect(label({ status: "failed" })).toBeNull();
     const { lineage } = fork("f");
     expect(label({ lineage: { ...lineage, relationshipToParent: "subagent" } })).toBeNull();
     expect(label({ lineage: { ...lineage, sideChat: true } })).toBeNull();
+  });
+
+  it("names a snoozed fork Snoozed while its timer is active", () => {
+    const snoozed = {
+      snoozedAt: DateTime.makeUnsafe(AT(10)),
+      snoozedUntil: DateTime.makeUnsafe(AT(40)),
+    };
+    expect(
+      resolveLineageForkLabel(
+        {
+          ...fork("f").source,
+          status: "completed",
+          activityRunStatus: null,
+          latestRunId: RunId.make("run-1"),
+          latestRunCompletedAt: DateTime.makeUnsafe(AT(5)),
+          lastVisitedAt: DateTime.makeUnsafe(AT(59)),
+          ...snoozed,
+        },
+        Date.parse(AT(20)),
+      ),
+    ).toBe("snoozed");
+    expect(
+      resolveLineageForkLabel(
+        {
+          ...fork("f").source,
+          status: "completed",
+          activityRunStatus: null,
+          latestRunId: RunId.make("run-1"),
+          latestRunCompletedAt: DateTime.makeUnsafe(AT(5)),
+          lastVisitedAt: DateTime.makeUnsafe(AT(59)),
+          ...snoozed,
+        },
+        Date.parse(AT(45)),
+      ),
+    ).toBe("needs-you");
   });
 });
 
