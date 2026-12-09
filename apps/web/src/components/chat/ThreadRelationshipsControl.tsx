@@ -98,6 +98,7 @@ import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadR
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
 import { resolveLineageForkLabel } from "../Sidebar.families.logic";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useOwnerWindow } from "../../lib/ownerWindow";
@@ -611,8 +612,10 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
   const detachErrorToastId = useRef<string | null>(null);
   const [stoppingId, setStoppingId] = useState<string | null>(null);
   const [expandedPreviousKey, setExpandedPreviousKey] = useState<string | null>(null);
+  const nowMinute = useNowMinute();
   const threadScopeKey = scopedThreadKey(ref);
   const previousExpanded = expandedPreviousKey === threadScopeKey;
+  const nowMs = Date.parse(`${nowMinute}:00.000Z`);
   // Derive graphs after hooks to preserve their compiler cache.
   const providers = providersByEnvironment.get(props.environmentId);
   const derivedProviderEntries = deriveProviderInstanceEntries(providers ?? []);
@@ -963,13 +966,15 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     const failed = rowStatus === "failed" || rowStatus === "error";
     // A parked agent is idle but alive; it reads as waiting instead of its finished time.
     const parked = projectedAgent?.parked === true;
-    const forkLabel = edge.kind === "fork" ? resolveLineageForkLabel(node?.thread) : null;
+    const forkLabel = edge.kind === "fork" ? resolveLineageForkLabel(node?.thread, nowMs) : null;
     const statusLabel =
       forkLabel === "settled"
         ? gt({ context: "thread status" })`Settled`
-        : forkLabel === "needs-you"
-          ? gt({ context: "workflow run status: it waits on a person" })`Needs you`
-          : threadRelationshipStatusLabel(forkLabel ?? (parked ? "waiting" : rowStatus), m);
+        : forkLabel === "snoozed"
+          ? gt({ context: "thread status" })`Snoozed`
+          : forkLabel === "needs-you"
+            ? gt({ context: "workflow run status: it waits on a person" })`Needs you`
+            : threadRelationshipStatusLabel(forkLabel ?? (parked ? "waiting" : rowStatus), m);
     const canStop =
       agent &&
       (agent.origin === "app_owned" ||
