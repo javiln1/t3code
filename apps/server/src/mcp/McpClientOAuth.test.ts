@@ -525,6 +525,72 @@ it.effect(
     }).pipe(Effect.scoped, Effect.provide(layer)),
 );
 
+it.effect("offers Slack sign-in for its origin metadata with only team resource scopes", () =>
+  Effect.gen(function* () {
+    const oauth = yield* McpClientOAuth.McpClientOAuth;
+    const server = (url: string): ResolvedMcpServer => ({
+      name: "slack",
+      transport: {
+        type: "http",
+        url,
+        headers: [],
+        oauth: {
+          clientId: "test",
+          clientSecret: { value: "test", sensitive: true },
+          tokenEndpoint: "https://slack.com/api/oauth.v2.user.access",
+        },
+      },
+    });
+    const slack = server("https://mcp.slack.com/mcp");
+    assert.strictEqual(yield* oauth.status(slack), "signedOut");
+    const { authorizationUrl } = yield* oauth.start(slack);
+    const auth = new URL(authorizationUrl);
+    assert.strictEqual(auth.searchParams.get("scope"), "canvases:read channels:history");
+    for (const url of [
+      "https://mcp.slack.com",
+      "https://mcp.slack.com/",
+      "https://mcp.slack.com/other",
+      "https://another.example/mcp",
+    ]) {
+      assert.strictEqual(yield* oauth.status(server(url)), "noSignIn");
+    }
+    yield* oauth.complete(slack, approve(authorizationUrl).toString());
+    assert.isTrue(yield* oauth.holdsToken(slack));
+    assert.isUndefined(yield* oauth.accessToken(slack, "first"));
+    assert.isFalse(yield* oauth.holdsToken(slack));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(layer),
+    Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+      const url = new URL(String(input));
+      if (url.href === "https://slack.com/api/oauth.v2.user.access") {
+        const form = new URLSearchParams(await new Response(init?.body).text());
+        if (form.get("client_secret") !== "test")
+          return Response.json({ error: "bad_client_secret" });
+        return form.get("grant_type") === "refresh_token"
+          ? Response.json({ ok: false, error: "invalid_refresh_token" })
+          : Response.json({ ok: true, access_token: "first", refresh_token: "r" });
+      }
+      if (url.pathname === "/.well-known/oauth-protected-resource") {
+        return Response.json({
+          resource: url.origin,
+          authorization_servers: [url.origin],
+          scopes_supported: ["canvases:read", "channels:history", "im:history", "chat:write"],
+        });
+      }
+      if (url.pathname === "/.well-known/oauth-authorization-server") {
+        return Response.json({
+          issuer: url.origin,
+          authorization_endpoint: "https://slack.com/oauth/v2_user/authorize",
+          token_endpoint: "https://slack.com/api/oauth.v2.user.access",
+          token_endpoint_auth_methods_supported: ["client_secret_post"],
+        });
+      }
+      return new Response(null, { status: 404 });
+    }),
+  ),
+);
+
 it.effect("reads no metadata past its size limit", () =>
   Effect.gen(function* () {
     const mock = yield* oauthServer({ oversizedMetadata: true });
