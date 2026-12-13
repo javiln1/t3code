@@ -47,7 +47,7 @@ If a turn fails because its workspace folder is missing, T3 pauses sending and s
 
 ### Working section (beta)
 
-Enabled by default (**Settings → General → Working section**, per device). Unpinned threads that are actively running—or waiting on subagents, watched PRs, or monitors—collapse into a **Working** section below Active, and return to the top of Active when they finish, fail, or need input. On web and desktop, running forks move to **Working** individually. Their HQ stays in **Active** or **Pinned**, even when every fork is running. When a fork needs you, it returns under its HQ.
+Enabled by default (**Settings → General → Working section**, per device). Unpinned threads that are actively running—or waiting on subagents, watched PRs, or monitors—collapse into a **Working** section below Active, and return to the top of Active when they finish, fail, or need input. On web and desktop, running forks move to **Working** individually. An ungrouped HQ joins them when it and all its active forks are running. If a fork finishes or needs you, it returns under its HQ in **Active**. Pinned HQs stay in **Pinned**.
 
 On web and desktop, drag a thread in **Active** to change its position. When a thread returns from **Working**, it goes to the top of **Active**. The other threads keep their order.
 
