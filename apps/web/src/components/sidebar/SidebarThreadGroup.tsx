@@ -1,5 +1,9 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  hasUnseenCompletion,
+  resolveThreadListRowStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
@@ -24,6 +28,7 @@ import {
   ChevronDownIcon,
   CircleCheckIcon,
   EllipsisIcon,
+  FolderIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
@@ -65,6 +70,7 @@ interface Outline {
   readonly members: readonly Thread[];
   /** The Settled page lists only some of the group's loaded settled threads. */
   readonly partial: boolean;
+  readonly dot: ReturnType<typeof resolveSidebarFolderDot>;
   readonly section: SidebarSection;
   readonly active: boolean;
   readonly collapsed: boolean;
@@ -95,19 +101,35 @@ function collapseKey(section: SidebarSection, groupId: string) {
   return startsCollapsed(section) ? `${section}:${groupId}` : groupId;
 }
 
+function collapsedGroupDot(members: readonly Thread[], forks: readonly Thread[]) {
+  // A stopped, read fork still needs a decision until it settles.
+  if (
+    forks.some((fork) => resolveThreadListRowStatus(fork) === "ready" && !hasUnseenCompletion(fork))
+  ) {
+    return "attention";
+  }
+  return resolveSidebarFolderDot([...members, ...forks]);
+}
+
 // One outline for each group in each section. `toggled` holds collapse keys.
 function sidebarOutlines(
   sections: ReadonlyArray<readonly [SidebarSection, readonly Thread[]]>,
   toggled: ReadonlySet<string>,
   activeKey: string | null,
   settledThreads: readonly Thread[],
+  singleProject: boolean,
+  familyForks: (key: string) => readonly Thread[],
 ) {
   const result = new Map<string, Outline>();
   const settledGroups = threadGroups(settledThreads);
   for (const [section, threads] of sections) {
     for (const [groupId, members] of threadGroups(threads)) {
+      if (singleProject && members.length === 1 && (section === "active" || section === "pinned")) {
+        continue;
+      }
       const keys = members.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
       const id = `group:${section}:${groupId}`;
+      const collapsed = toggled.has(collapseKey(section, groupId)) !== startsCollapsed(section);
       const outline = {
         id,
         group: members[0]!.group!,
@@ -116,7 +138,8 @@ function sidebarOutlines(
         partial:
           section === "settled" && (settledGroups.get(groupId)?.length ?? 0) > members.length,
         active: activeKey !== null && keys.includes(activeKey),
-        collapsed: toggled.has(collapseKey(section, groupId)) !== startsCollapsed(section),
+        collapsed,
+        dot: collapsed ? collapsedGroupDot(members, keys.flatMap(familyForks)) : null,
         sharedWakeAt:
           section === "snoozed" && members.every((t) => t.snoozedUntil === members[0]!.snoozedUntil)
             ? (members[0]!.snoozedUntil ?? null)
@@ -143,6 +166,8 @@ export function useSidebarOutlines(input: {
   readonly routeKey: string | null;
   /** Every thread key the sections list, in order. */
   readonly threadKeys: readonly string[];
+  readonly singleProject: boolean;
+  readonly familyForks: (key: string) => readonly Thread[];
   readonly rowKeyForThread: (key: string) => string;
   /** Every loaded settled thread, to tell a group the Settled page shows in part. */
   readonly settledThreads: readonly Thread[];
@@ -162,7 +187,14 @@ export function useSidebarOutlines(input: {
         : [...ids, key].slice(-MAX_COLLAPSED_GROUPS),
     );
   };
-  const outlines = sidebarOutlines(input.sections, new Set(stored), routeKey, input.settledThreads);
+  const outlines = sidebarOutlines(
+    input.sections,
+    new Set(stored),
+    routeKey,
+    input.settledThreads,
+    input.singleProject,
+    input.familyForks,
+  );
   return {
     /** By thread key. */
     outlines,
@@ -224,7 +256,7 @@ export function SidebarThreadGroup(props: {
   const sharedWake = props.outline.sharedWakeAt
     ? snoozeWakeLabel(props.outline.sharedWakeAt, { now: props.snoozeNow }, m)
     : null;
-  const dot = collapsed ? resolveSidebarFolderDot(members) : null;
+  const { dot } = props.outline;
   const pullRequestCount = members.filter(hasVisiblePullRequest).length;
   const pullRequestLabel = `${pullRequestCount}${props.outline.partial ? "+" : ""}`;
   const { listeners, node, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -298,6 +330,7 @@ export function SidebarThreadGroup(props: {
         <ChevronDownIcon
           className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")}
         />
+        <FolderIcon aria-hidden className="size-4 shrink-0 text-icon-muted" />
         <span className="min-w-0 flex-1 truncate" dir={textDirection(group.name)}>
           {group.name}
         </span>

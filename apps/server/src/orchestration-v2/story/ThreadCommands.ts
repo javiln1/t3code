@@ -16,6 +16,7 @@ import {
   type ScheduledTaskId,
   type RuntimeMode,
   RuntimeRequestId,
+  type ThreadGroup,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -146,6 +147,7 @@ export const Thread = {
     threadId: ThreadId,
     options: {
       readonly title?: string;
+      readonly group?: ThreadGroup;
       readonly modelSelection?: ModelSelection;
       readonly runtimeMode?: RuntimeMode;
       readonly interactionMode?: ProviderInteractionMode;
@@ -163,6 +165,7 @@ export const Thread = {
         threadId: tid,
         projectId: ctx.defaultProjectId,
         title: options.title ?? tid,
+        ...(options.group === undefined ? {} : { group: options.group }),
         modelSelection: options.modelSelection ?? ctx.defaultModel,
         runtimeMode: options.runtimeMode ?? "full-access",
         interactionMode: options.interactionMode ?? "default",

@@ -38,6 +38,7 @@ import {
   createInboxReturnTracker,
   inboxActiveOrder,
   isThreadWorking,
+  sortWorkingThreadsBySend,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   deriveThreadListShelves,
@@ -608,14 +609,14 @@ function useSidebarThreads(input: {
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
-  const snoozedForkKeySet = new Set(
-    snoozedThreads
+  const shelfForkKeys = new Set(
+    [...workingThreads, ...snoozedThreads]
       .filter((thread) => partition.hqKeyByForkKey.has(threadShellKey(thread)))
       .map(threadShellKey),
   );
-  // Snoozed forks have their own row on the shelf, independent of the HQ's group.
+  // Shelved forks have their own row, independent of the HQ's group.
   const listedHqKey = (key: string) =>
-    snoozedForkKeySet.has(key) ? undefined : partition.hqKeyByForkKey.get(key);
+    shelfForkKeys.has(key) ? undefined : partition.hqKeyByForkKey.get(key);
   const routeHqKey = routeRowThreadKey === null ? null : (listedHqKey(routeRowThreadKey) ?? null);
   const routeListKey = routeHqKey ?? routeRowThreadKey;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeListKey;
@@ -721,7 +722,7 @@ function useSidebarThreads(input: {
       ...workingThreads,
       ...snoozedThreads,
       ...settledThreads,
-      ...partition.forkThreads.filter((thread) => !snoozedForkKeySet.has(threadShellKey(thread))),
+      ...partition.forkThreads.filter((thread) => !shelfForkKeys.has(threadShellKey(thread))),
     ],
     settledVisibleCount,
     settledCount,
@@ -862,7 +863,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
         : { ...grouped, snoozedAt: thread.snoozedAt, snoozedUntil: thread.snoozedUntil },
     };
   };
-  // An HQ's section follows its whole family; its forks are listed under it, not as rows.
+  const workingForks: EnvironmentThreadShell[] = [];
   const familyOverride = (
     thread: EnvironmentThreadShell,
     threadKey: string,
@@ -886,6 +887,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
           !isSettled &&
           !isPinned &&
           workingShelfEnabled &&
+          !placed.group &&
           inboxObservation.isWorking(thread),
       });
     const isThreadSnoozed = (candidate: EnvironmentThreadShell) =>
@@ -899,6 +901,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       isSnoozed: isThreadSnoozed,
       workingShelfEnabled,
     });
+    workingForks.push(...family.workingForks);
     if (family.rowForks.length > 0) {
       rowForksByHqKey.set(
         threadKey,
@@ -950,6 +953,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   });
   const pinnedThreads = withoutForks(partition.pinnedThreads);
   const activeThreads = withoutForks(partition.activeThreads);
+  const workingThreads = withoutForks(partition.workingThreads);
   return {
     pinnedThreads:
       optimisticDrop?.section !== "pinned" || optimisticDrop.order === null
@@ -968,7 +972,9 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
             preferredIds: optimisticDrop.order,
             getId: threadShellKey,
           }),
-    workingThreads: withoutForks(partition.workingThreads),
+    workingThreads: workingForks.length
+      ? sortWorkingThreadsBySend([...workingThreads, ...workingForks])
+      : workingThreads,
     snoozedThreads: partition.snoozedThreads,
     settledThreads: withoutForks(partition.settledThreads),
     visibleThreads: partition.visibleThreads,
@@ -1604,12 +1610,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       sections: [
         ["pinned", pinnedThreads],
         ["active", projectFolders === null ? activeThreads : []],
-        ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
       ],
       routeKey: routeListKey,
       threadKeys: allOrderedThreadKeys,
+      singleProject: scopedProjectGroups.length === 1,
+      familyForks,
       rowKeyForThread: (key) => listedHqKey(key) ?? key,
       settledThreads,
     });
@@ -2731,6 +2738,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const group =
       to === undefined ||
       target.group === from ||
+      // Reordering a row whose group heading the project filter hid must keep its membership.
+      (target.group === null && from !== null && !outlines.has(activeKey)) ||
       (listed !== "pinned" && listed !== "active") ||
       !reorderableKeys.has(activeKey) ||
       !readEnvironmentThreadGroupsEnabled(thread.environmentId)
@@ -3390,7 +3399,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 AuthOrchestrationOperateScope,
               ),
               canTriage: threadTriagePermitted(threadRef.environmentId),
-              ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
+              ...(!isFamilyFork && readEnvironmentThreadGroupsEnabled(thread.environmentId)
                 ? { grouped: !!thread.group }
                 : {}),
               branch: thread.branch ?? null,
@@ -4000,6 +4009,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           activeGroup={outline?.active}
                           layout={rowLayout}
+                          singleProject={scopedProjectGroups.length === 1}
                           section={section}
                           navigationParent={
                             outline?.id ??

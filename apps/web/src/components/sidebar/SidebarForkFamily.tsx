@@ -9,7 +9,7 @@ import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/th
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg, part, plural, T, useGT, useMessages, type Msg } from "gt-react";
-import { CheckIcon, ChevronRightIcon, GitForkIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import {
   memo,
   useState,
@@ -39,10 +39,9 @@ import {
 } from "./SidebarThreadRow";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 
-/** The block's rendered height in px (h-7 line, h-8 rows, gap-0.5, pb-0.5), for content-visibility hints. */
+/** Each open fork adds h-8 plus gap-0.5 (pb-0.5 on the last row). */
 export function sidebarFamilyHeightPx(count: number, open: boolean): number {
-  if (count === 0) return 0;
-  return 28 + 2 + (open ? count * 34 - 2 : 0);
+  return open ? count * 34 : 0;
 }
 
 function sidebarFamilyToggleRowId(hqKey: string): string {
@@ -102,10 +101,7 @@ type ForkRowHandlers = {
   readonly timestampFormat: TimestampFormat;
 };
 
-/**
- * The quiet "N forks" line under an HQ, and its forks as one-line rows on a rail when open.
- * Pointer presses stop here, so a fork never drags its HQ.
- */
+// The toggle comes after the HQ in keyboard order, even though it sits to its left.
 export const SidebarForkFamily = memo(function SidebarForkFamily(
   props: ForkRowHandlers & {
     hqKey: string;
@@ -116,7 +112,6 @@ export const SidebarForkFamily = memo(function SidebarForkFamily(
     activeKey: string | null;
     revealRef: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
     jumpLabelByKey: ReadonlyMap<string, string> | null;
-    /** Under a folder row, whose title sits past the folder's chevron and icon. */
     inFolder: boolean;
   },
 ) {
@@ -126,22 +121,28 @@ export const SidebarForkFamily = memo(function SidebarForkFamily(
   const count = forks.length;
   const forkCountLabel = gt`${plural({ count }, { one: part`${{ count }} fork`, other: part`${{ count }} forks` })}`;
   return (
-    <div
-      className={cn("flex flex-col pb-0.5", props.inFolder && "ps-7")}
-      onPointerDown={(event) => event.stopPropagation()}
-    >
-      <button
-        type="button"
-        data-sidebar-row={toggleId}
-        data-sidebar-parent={hqKey}
-        aria-expanded={open}
-        onClick={(event) => {
-          event.stopPropagation();
-          props.onToggle(hqKey);
-        }}
-        onDoubleClick={(event) => event.stopPropagation()}
-        // ms-1.5 plus px-1 lines the chevron up with the card's project icon.
-        className="ms-1.5 flex h-7 w-fit cursor-pointer items-center gap-1.5 rounded-md px-1 text-xs text-sidebar-muted-foreground tabular-nums outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    <>
+      <SharedTooltipTrigger
+        label={forkCountLabel}
+        render={
+          <button
+            type="button"
+            data-sidebar-row={toggleId}
+            data-sidebar-parent={hqKey}
+            aria-expanded={open}
+            aria-label={forkCountLabel}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onToggle(hqKey);
+            }}
+            onDoubleClick={(event) => event.stopPropagation()}
+            className={cn(
+              "col-start-1 row-start-1 mt-1 flex h-7 cursor-pointer items-center gap-0.5 self-start rounded-md px-1.5 text-xs text-sidebar-muted-foreground tabular-nums outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              props.inFolder && "ms-6.5",
+            )}
+          />
+        }
       >
         <ChevronRightIcon
           aria-hidden
@@ -150,14 +151,13 @@ export const SidebarForkFamily = memo(function SidebarForkFamily(
             open && "rotate-90",
           )}
         />
-        <GitForkIcon aria-hidden className="size-3 shrink-0" />
-        {forkCountLabel}
-      </button>
+        {count}
+      </SharedTooltipTrigger>
       {open ? (
         <ul
           aria-label={gt`Forks`}
-          // The rail sits under the chevron's center.
-          className="ms-4 flex flex-col gap-0.5 border-s border-sidebar-border ps-1"
+          onPointerDown={(event) => event.stopPropagation()}
+          className="@container/forks col-start-2 row-start-2 ms-4 flex min-w-0 flex-col gap-0.5 border-s border-sidebar-border ps-1 pb-0.5"
         >
           {forks.map((fork) => {
             const key = scopedThreadKey(scopeThreadRef(fork.environmentId, fork.id));
@@ -183,7 +183,7 @@ export const SidebarForkFamily = memo(function SidebarForkFamily(
           })}
         </ul>
       ) : null}
-    </div>
+    </>
   );
 });
 
@@ -296,10 +296,18 @@ const SidebarForkRow = memo(function SidebarForkRow(
         onPointerLeave={intentPrefetch.onPointerLeave}
         onPointerDown={intentPrefetch.onPointerDown}
       >
-        <TopStatusIcon icon={statusIcon} className={cn("size-3.5", statusClassName)} />
-        <span className="min-w-0 flex-1 truncate" dir={textDirection(thread.title)}>
+        <SharedTooltipTrigger
+          label={messages(FORK_STATUS_LABEL[status])}
+          render={<span className="shrink-0" />}
+        >
+          <TopStatusIcon icon={statusIcon} className={cn("size-3.5", statusClassName)} />
+        </SharedTooltipTrigger>
+        <SharedTooltipTrigger
+          label={thread.title}
+          render={<span className="min-w-0 flex-1 truncate" dir={textDirection(thread.title)} />}
+        >
           {thread.title}
-        </span>
+        </SharedTooltipTrigger>
         <span className="group/sidebar-fork-slot relative ml-auto flex h-5 shrink-0 items-stretch justify-end text-xs">
           <span
             className={cn(
@@ -312,11 +320,17 @@ const SidebarForkRow = memo(function SidebarForkRow(
             {jumpLabel ? (
               <JumpHintBadge label={jumpLabel} />
             ) : needsYou ? (
-              <span aria-hidden className={cn("shrink-0 text-xs font-medium", statusClassName)}>
+              <span
+                aria-hidden
+                className={cn(
+                  "hidden shrink-0 text-xs font-medium @min-[14rem]/forks:inline",
+                  statusClassName,
+                )}
+              >
                 {messages(NEEDS_YOU)}
               </span>
             ) : (
-              <span className="shrink-0 text-xs text-secondary-label tabular-nums">
+              <span className="hidden shrink-0 text-xs text-secondary-label tabular-nums @min-[12rem]/forks:inline">
                 <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
               </span>
             )}
