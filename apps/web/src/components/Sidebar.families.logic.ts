@@ -12,10 +12,6 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import type { SidebarSection } from "./Sidebar.logic";
 
-// Fork families: a fork folds under its top-most listed ancestor (its HQ), and the family sits in
-// one sidebar section as a unit. A fork settles its own thread when it has nothing left for the
-// user, so one that has stopped unsettled waits on them.
-
 export interface SidebarForkFamilies<T> {
   /** Each folded fork's HQ key. */
   readonly hqKeyByForkKey: ReadonlyMap<string, string>;
@@ -111,11 +107,7 @@ function isSidebarForkActive<T extends FamilyThread>(
   return callAt !== null && (settledAt === null || callAt > settledAt);
 }
 
-/**
- * Where a family sits, and its active forks. First match wins: HQ pinned; HQ snoozed, unless a
- * fork asks, fails or replies after the snooze; the HQ calling or a fork waiting on the user,
- * stopped included; any member working (a working grace counts); else the HQ's own section.
- */
+/** A snoozed HQ parks the whole family until a fork asks, fails or replies after the snooze. */
 export function placeSidebarForkFamily<T extends FamilyThread>(input: {
   readonly hq: T;
   /** Where the HQ sits on its own, by the sidebar's usual rules. */
@@ -124,12 +116,11 @@ export function placeSidebarForkFamily<T extends FamilyThread>(input: {
   readonly isWorking: (thread: T) => boolean;
   readonly isSnoozed?: (thread: T) => boolean;
   readonly workingShelfEnabled: boolean;
-}): { readonly section: SidebarSection; readonly rowForks: readonly T[] } {
+}) {
   const { hq, hqSection, isWorking, isSnoozed } = input;
-  const rowForks = input.forks.filter((fork) => isSidebarForkActive(fork, isSnoozed));
-  const place = (section: SidebarSection) => ({ section, rowForks });
-  if (rowForks.length === 0 || hqSection === "pinned") return place(hqSection);
-  const rankOf = (thread: T) => (isWorking(thread) ? "working" : resolveSidebarFamilyRank(thread));
+  const active = input.forks.filter((fork) => isSidebarForkActive(fork, isSnoozed));
+  const workingForks: T[] = [];
+  if (active.length === 0) return { section: hqSection, rowForks: active, workingForks };
   let section = hqSection;
   if (section === "snoozed") {
     // The HQ's own wake-ups follow the usual snooze rules. An undated request wakes a working
@@ -140,25 +131,24 @@ export function placeSidebarForkFamily<T extends FamilyThread>(input: {
       return (
         callAt !== null &&
         callAt > snoozedAt &&
-        (callAt === Number.POSITIVE_INFINITY || rankOf(fork) !== "working")
+        (callAt === Number.POSITIVE_INFINITY || !isWorking(fork))
       );
     };
-    if (!rowForks.some(wakes)) return place("snoozed");
-    if (hq.pinnedAt != null) return place("pinned");
-    section = "active";
+    if (!active.some(wakes)) return { section, rowForks: active, workingForks };
+    section = hq.pinnedAt != null ? "pinned" : "active";
   }
-  const hqRank = rankOf(hq);
-  const forkRanks = rowForks.map(rankOf);
-  if (
-    (section === "active" && (hqRank === "call" || hqRank === "done")) ||
-    forkRanks.some((rank) => rank === "call" || rank === "done" || rank === "needs-you")
-  ) {
-    return place("active");
+
+  const rowForks: T[] = [];
+  for (const fork of active) {
+    // A guest can ask for attention while the run continues.
+    if (input.workingShelfEnabled && isWorking(fork) && !fork.pendingGuestMessageCount) {
+      workingForks.push(fork);
+    } else {
+      rowForks.push(fork);
+    }
   }
-  if (section === "working" || hqRank === "working" || forkRanks.includes("working")) {
-    return place(input.workingShelfEnabled ? "working" : "active");
-  }
-  return place(section);
+  if (section !== "pinned") section = "active";
+  return { section, rowForks, workingForks };
 }
 
 /** The latest inbox moment among a family's forks, by the inbox's own sort, so a fork lifts it. */

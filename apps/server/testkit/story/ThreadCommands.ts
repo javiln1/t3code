@@ -18,6 +18,7 @@ import type {
   OrchestrationV2ServerCommand,
   OrchestrationV2StoredEvent,
   OrchestrationV2ThreadProjection,
+  ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
 import type {
   ProviderApprovalDecision,
@@ -162,6 +163,7 @@ export const Thread = {
     threadId: ThreadId,
     options: {
       readonly title?: string;
+      readonly group?: ThreadGroup;
       readonly modelSelection?: ModelSelection;
       readonly runtimeMode?: RuntimeMode;
       readonly interactionMode?: ProviderInteractionMode;
@@ -179,6 +181,7 @@ export const Thread = {
         threadId: tid,
         projectId: ctx.defaultProjectId,
         title: options.title ?? tid,
+        ...(options.group === undefined ? {} : { group: options.group }),
         modelSelection: options.modelSelection ?? ctx.defaultModel,
         runtimeMode: options.runtimeMode ?? "full-access",
         interactionMode: options.interactionMode ?? "default",

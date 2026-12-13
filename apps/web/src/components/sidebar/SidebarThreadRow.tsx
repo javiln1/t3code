@@ -976,7 +976,8 @@ type SidebarThreadRowProps = {
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
   /** A sample row in the layout editor: no live git, pull request or issue lookups, no hover card. */
   preview?: boolean | undefined;
-  /** An HQ's fork rows, listed under its card behind the "N forks" line. */
+  singleProject?: boolean | undefined;
+  /** An HQ's active forks, shown below it when expanded. */
   familyForks?: readonly SidebarThreadSummary[] | undefined;
   familyOpen?: boolean | undefined;
   onToggleFamily?: ((hqKey: string) => void) | undefined;
@@ -1343,7 +1344,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // A thread dragged on its own can land in another group, so it drops its tint.
   const groupTint =
     variant === "outline" && props.dragInGroup == null ? props.groupTint : undefined;
+  const { familyForks, onToggleFamily } = props;
+  const hasFamily =
+    familyForks !== undefined && familyForks.length > 0 && onToggleFamily !== undefined;
+  const familyGrid = hasFamily && "grid grid-cols-[auto_minmax(0,1fr)]";
   const rowSurfaceClassName = cn(
+    hasFamily && "col-start-2 row-start-1",
     "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     variantAction === "unsettle" &&
       !props.isActive &&
@@ -1703,7 +1709,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "projectIcon":
         return projectFavicon;
       case "projectName":
-        return props.projectDisplayName ? (
+        return !props.singleProject && props.projectDisplayName ? (
           <span
             className={cn(
               "truncate font-normal text-secondary-label text-xs",
@@ -1833,10 +1839,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       (token) => endsOutline(token) && token.id === id,
     ),
   );
+  const outlineProjectName =
+    variant === "outline" && !props.singleProject
+      ? [...props.layout.top, ...props.layout.middle, ...props.layout.bottom].filter(
+          (token) => token.id === "projectName",
+        )
+      : [];
   const joinedLine = withoutStraySpacers(
-    (["top", "middle", "bottom"] as const)
-      .filter((line) => line !== titleLine)
-      .flatMap((line) => withoutFolderItems(props.layout[line]))
+    outlineProjectName
+      .concat(
+        (["top", "middle", "bottom"] as const)
+          .filter((line) => line !== titleLine)
+          .flatMap((line) => withoutFolderItems(props.layout[line])),
+      )
       .concat(outlineEnd),
   );
   // In the row layout an end sits right after a spacer, or after a title stretching on a line
@@ -1925,30 +1940,30 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
   })}rem`;
-  const familyCount = props.familyForks?.length ?? 0;
-  const familyHeightPx = sidebarFamilyHeightPx(familyCount, props.familyOpen === true);
+  const familyHeightPx = hasFamily
+    ? sidebarFamilyHeightPx(familyForks.length, props.familyOpen === true)
+    : 0;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
-  const family =
-    familyCount > 0 && props.onToggleFamily ? (
-      <SidebarForkFamily
-        hqKey={threadKey}
-        forks={props.familyForks!}
-        open={props.familyOpen === true}
-        onToggle={props.onToggleFamily}
-        activeKey={props.familyActiveKey ?? null}
-        revealRef={props.familyRevealRef}
-        jumpLabelByKey={props.familyJumpLabelByKey ?? null}
-        inFolder={variant === "folder" || variant === "folder-multiline"}
-        settlementSupported={props.settlementSupported && canTriageThread}
-        snoozeSupported={props.snoozeSupported && canTriageThread}
-        timestampFormat={props.timestampFormat}
-        onThreadClick={onThreadClick}
-        onThreadActivate={onThreadActivate}
-        onContextMenu={onContextMenu}
-        onSettle={onSettle}
-        onSnooze={onSnooze}
-      />
-    ) : null;
+  const family = hasFamily ? (
+    <SidebarForkFamily
+      hqKey={threadKey}
+      forks={familyForks}
+      open={props.familyOpen === true}
+      onToggle={onToggleFamily}
+      activeKey={props.familyActiveKey ?? null}
+      revealRef={props.familyRevealRef}
+      jumpLabelByKey={props.familyJumpLabelByKey ?? null}
+      inFolder={variant === "folder" || variant === "folder-multiline"}
+      settlementSupported={props.settlementSupported && canTriageThread}
+      snoozeSupported={props.snoozeSupported && canTriageThread}
+      timestampFormat={props.timestampFormat}
+      onThreadClick={onThreadClick}
+      onThreadActivate={onThreadActivate}
+      onContextMenu={onContextMenu}
+      onSettle={onSettle}
+      onSnooze={onSnooze}
+    />
+  ) : null;
 
   if (variant !== "card") {
     const outline = variant === "outline";
@@ -1983,6 +1998,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {...(fileDropHandlers ?? {})}
         className={cn(
           "list-none",
+          familyGrid,
           !outline && skipOffscreenClassName,
           sortable?.isDragging && "relative z-20",
           props.followsGroupDrag && "z-20 bg-sidebar",
@@ -1996,7 +2012,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               projectIconTintClassName(groupTint),
             ),
         )}
-        {...(family === null
+        {...(outline || familyHeightPx === 0
           ? {}
           : {
               style: {
@@ -2050,7 +2066,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   ? "flex flex-col justify-center px-2.5 py-1.5"
                   : "flex h-9 items-center gap-2.5 px-2.5",
                 // Lines titles up with the folder name, past its chevron and icon.
-                outline ? "ps-3" : inFolder && "ps-9",
+                outline ? "ps-3" : inFolder && !hasFamily && "ps-9",
               )}
               onClick={handleClick}
               onPointerEnter={intentPrefetch.onPointerEnter}
@@ -2135,7 +2151,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       <AlarmClockIcon aria-hidden className="size-3" />
                       <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
                     </span>
-                  ) : (inFolder || isWokeStatus) && topStatus ? (
+                  ) : (inFolder || isWokeStatus || props.familyStatusFrom) && topStatus ? (
                     // Folder rows have no status line, so the status takes the time slot.
                     // Outline rows keep the room for the title and show the icon alone.
                     <span
@@ -2260,6 +2276,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
         "list-none py-0.5 [content-visibility:auto]",
+        familyGrid,
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
       )}

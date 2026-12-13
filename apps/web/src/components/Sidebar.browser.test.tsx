@@ -1888,7 +1888,7 @@ describe("sidebar fork families", () => {
     shell("closers", "Closers in dialer", { forkOf: "diamond" }),
   ];
 
-  it("folds forks, forks of forks included, under their HQ until the line opens them", async () => {
+  it("folds forks, forks of forks included, under their HQ until it expands", async () => {
     await using screen = await renderSidebar(family(), null);
     await expect.element(screen.getByText("Lead pipeline").first()).toBeInTheDocument();
     expect(screen.getByText("Diamond views").elements()).toHaveLength(0);
@@ -1933,7 +1933,11 @@ describe("sidebar fork families", () => {
     await expect.element(line).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("says Needs you for a stopped fork, on the folded HQ and on the fork's row", async () => {
+  it("keeps busy siblings nested with the Working shelf off and shows which fork needs you", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...previousSettings, sidebarWorkingShelfEnabled: false });
     await using screen = await renderSidebar(
       [
         shell("hq", "Lead pipeline"),
@@ -1956,18 +1960,63 @@ describe("sidebar fork families", () => {
     expect(needsYou().elements()).toHaveLength(1);
   });
 
-  it("moves a quiet HQ whose fork works to the Working shelf, not the inbox", async () => {
-    await using screen = await renderSidebar(
-      [shell("hq", "Lead pipeline"), shell("busy", "Diamond views", { forkOf: "hq", ...working })],
-      null,
+  it("keeps a busy family in its group and shows only the open family on collapse", async () => {
+    using stack = new DisposableStack();
+    const key = "t3code:sidebar:collapsed-groups";
+    const previous = localStorage.getItem(key);
+    stack.defer(() =>
+      previous === null ? localStorage.removeItem(key) : localStorage.setItem(key, previous),
     );
+    localStorage.removeItem(key);
+    const group = { id: "launches", name: "Launches" };
+    await using screen = await renderSidebar(
+      [
+        shell("forms", "Intake forms", { group }),
+        shell("reminders", "Call reminders", { group, forkOf: "forms", ...working }),
+        shell("reports", "Funnel metrics", { group }),
+        shell("leads", "Lead sources", { group, forkOf: "reports" }),
+      ],
+      "leads",
+    );
+    await expect.element(screen.getByText("Intake forms").first()).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Working/ }));
+    const reminder = screen.getByTestId("sidebar-row-card").filter({ hasText: "Call reminders" });
+    await expect.element(reminder).toBeInTheDocument();
+    const heading = screen.getByText("Launches", { exact: true });
+    await userEvent.click(heading);
+    await expect.element(screen.getByText("Intake forms")).not.toBeInTheDocument();
+    await expect.element(reminder).toBeInTheDocument();
+    await expect.element(screen.getByText("Funnel metrics").first()).toBeInTheDocument();
+    await expect
+      .element(screen.getByTestId("sidebar-fork-row"))
+      .toHaveAttribute("aria-current", "page");
+    await userEvent.click(heading);
+    await expect.element(screen.getByText("Intake forms").first()).toBeInTheDocument();
+  });
+
+  it("lists a working fork separately and returns it to its HQ when it asks for input", async () => {
+    const hq = shell("hq", "Lead pipeline");
+    const busy = shell("busy", "Diamond views", { forkOf: "hq", ...working });
+    await using screen = await renderSidebar([hq, busy], null);
     const shelf = screen.getByRole("button", { name: /Working/ });
     await expect.element(shelf).toBeInTheDocument();
-    // The Working shelf starts closed, so the family is out of the inbox.
-    expect(screen.getByText("Lead pipeline").elements()).toHaveLength(0);
-    await userEvent.click(shelf);
     await expect.element(screen.getByText("Lead pipeline").first()).toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "1 fork" })).toBeInTheDocument();
+    expect(screen.getByText("Diamond views").elements()).toHaveLength(0);
+    const toggle = screen.getByRole("button", { name: "1 fork" });
+    expect(toggle.elements()).toHaveLength(0);
+
+    mockRoute("busy");
+    await screen.rerender(sidebar());
+    const card = screen.getByTestId("sidebar-row-card").filter({ hasText: "Diamond views" });
+    await expect.element(card).toHaveAttribute("aria-current", "page");
+
+    vi.mocked(useQuietThreadShells).mockReturnValue([hq, { ...busy, hasPendingUserInput: true }]);
+    await screen.rerender(sidebar());
+    await expect.element(shelf).not.toBeInTheDocument();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect
+      .element(screen.getByTestId("sidebar-fork-row"))
+      .toHaveAttribute("aria-current", "page");
   });
 
   it("moves a snoozed fork to the Snoozed shelf and shows Snooze/Settle on active fork rows", async () => {

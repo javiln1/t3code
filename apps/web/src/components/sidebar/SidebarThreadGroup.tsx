@@ -36,6 +36,7 @@ import {
   ChevronDownIcon,
   CircleCheckIcon,
   EllipsisIcon,
+  FolderIcon,
   PencilIcon,
   PinIcon,
   PinOffIcon,
@@ -83,6 +84,8 @@ interface Outline {
   readonly members: readonly Thread[];
   /** The Settled page lists only some of the group's loaded settled threads. */
   readonly partial: boolean;
+  /** Only while collapsed: the members' listed forks, which count toward the heading's status. */
+  readonly forks: readonly Thread[];
   readonly section: SidebarSection;
   readonly active: boolean;
   readonly collapsed: boolean;
@@ -101,15 +104,17 @@ const HEADING_STATUS_RANK: Partial<Record<ThreadListStatus, number>> = {
   waiting: 5,
 };
 const UNREAD_DONE_RANK = 6;
+const FORK_NEEDS_YOU_RANK = 2;
 
-/** The status of the member whose row status is most urgent, or null when none has one. */
+/** The status of the member or fork whose row status is most urgent, or null when none has one. */
 function resolveHeadingStatus(
   members: readonly Thread[],
+  forks: readonly Thread[],
   localLastVisitedAtById: Readonly<Record<string, string>>,
 ) {
   let best: { status: ThreadListStatus; unread: boolean; goal: boolean; rank: number } | null =
     null;
-  for (const thread of members) {
+  for (const [index, thread] of [...members, ...forks].entries()) {
     const lastVisitedAt = resolveThreadLastVisitedAt(
       thread.lastVisitedAt,
       localLastVisitedAtById[scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))],
@@ -117,8 +122,16 @@ function resolveHeadingStatus(
     const row = { ...thread, lastVisitedAt };
     const status = resolveThreadListRowStatus(row);
     const unread = status === "ready" && hasUnseenCompletion(row);
-    const rank =
-      status === "ready" ? (unread ? UNREAD_DONE_RANK : undefined) : HEADING_STATUS_RANK[status];
+    // A stopped, read fork still needs a decision until it settles.
+    const forkNeedsYou =
+      index >= members.length && (status === "action" || (status === "ready" && !unread));
+    const rank = forkNeedsYou
+      ? FORK_NEEDS_YOU_RANK
+      : status === "ready"
+        ? unread
+          ? UNREAD_DONE_RANK
+          : undefined
+        : HEADING_STATUS_RANK[status];
     if (rank !== undefined && (best === null || rank < best.rank)) {
       best = { status, unread, goal: thread.goal?.status === "active", rank };
     }
@@ -149,6 +162,8 @@ function sidebarOutlines(
   activeKey: string | null,
   settledThreads: readonly Thread[],
   loadedThreads: readonly Thread[],
+  singleProject: boolean,
+  familyForks: (key: string) => readonly Thread[],
 ) {
   const result = new Map<string, Outline>();
   const settledGroups = threadGroups(settledThreads);
@@ -160,10 +175,14 @@ function sidebarOutlines(
   }
   for (const [section, threads] of sections) {
     for (const [groupId, members] of threadGroups(threads)) {
+      if (singleProject && members.length === 1 && (section === "active" || section === "pinned")) {
+        continue;
+      }
       const keys = members.map((t) => scopedThreadKey(scopeThreadRef(t.environmentId, t.id)));
       const id = `group:${section}:${groupId}`;
       const group = members[0]!.group!;
       const icon = groupIcons.get(groupId);
+      const collapsed = toggled.has(collapseKey(section, groupId)) !== startsCollapsed(section);
       const outline = {
         id,
         group: icon ? { ...group, icon } : group,
@@ -172,7 +191,8 @@ function sidebarOutlines(
         partial:
           section === "settled" && (settledGroups.get(groupId)?.length ?? 0) > members.length,
         active: activeKey !== null && keys.includes(activeKey),
-        collapsed: toggled.has(collapseKey(section, groupId)) !== startsCollapsed(section),
+        collapsed,
+        forks: collapsed ? keys.flatMap(familyForks) : [],
         sharedWakeAt:
           section === "snoozed" && members.every((t) => t.snoozedUntil === members[0]!.snoozedUntil)
             ? (members[0]!.snoozedUntil ?? null)
@@ -199,6 +219,8 @@ export function useSidebarOutlines(input: {
   readonly routeKey: string | null;
   /** Every thread key the sections list, in order. */
   readonly threadKeys: readonly string[];
+  readonly singleProject: boolean;
+  readonly familyForks: (key: string) => readonly Thread[];
   readonly rowKeyForThread: (key: string) => string;
   /** Every loaded settled thread, to tell a group the Settled page shows in part. */
   readonly settledThreads: readonly Thread[];
@@ -226,6 +248,8 @@ export function useSidebarOutlines(input: {
     routeKey,
     input.settledThreads,
     input.loadedThreads,
+    input.singleProject,
+    input.familyForks,
   );
   return {
     /** By thread key. */
@@ -318,10 +342,14 @@ export function SidebarThreadGroup(props: {
     collapsed ? state.threadLastVisitedAtById : null,
   );
   const headingStatus = localLastVisitedAtById
-    ? resolveHeadingStatus(members, localLastVisitedAtById)
+    ? resolveHeadingStatus(members, props.outline.forks, localLastVisitedAtById)
     : null;
   const status = headingStatus
-    ? resolveThreadStatusPresentation(gt, { ...headingStatus, woke: false })
+    ? (resolveThreadStatusPresentation(gt, { ...headingStatus, woke: false }) ?? {
+        label: gt({ context: "workflow run status: it waits on a person" })`Needs you`,
+        icon: "needsYou" as const,
+        className: "text-warning-foreground",
+      })
     : null;
   const pullRequestCount = threadGroupPullRequestCount(members);
   const pullRequestLabel = `${pullRequestCount}${props.outline.partial ? "+" : ""}`;
@@ -403,7 +431,11 @@ export function SidebarThreadGroup(props: {
         <ChevronDownIcon
           className={cn("size-3 shrink-0 text-icon-muted", collapsed && "-rotate-90")}
         />
-        {group.icon ? <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" /> : null}
+        {group.icon ? (
+          <ThreadGroupIcon icon={group.icon} className="size-4 shrink-0" />
+        ) : (
+          <FolderIcon aria-hidden className="size-4 shrink-0 text-icon-muted" />
+        )}
         <SharedTooltipTrigger
           render={
             <span
