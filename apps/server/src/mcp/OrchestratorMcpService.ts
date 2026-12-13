@@ -178,7 +178,6 @@ import {
   requireThreadScope,
   threadLinkFor,
 } from "./McpInvocationContext.ts";
-import * as SpawnGroup from "./spawnGroup.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import {
@@ -4244,10 +4243,8 @@ const make = Effect.gen(function* () {
                       text: request.prompt,
                       attachments: [],
                     };
-              const created = yield* SpawnGroup.besideLinkedLaunches(
-                threadManagement,
-                scope.thread.threadId,
-                threadManagement.dispatch({
+              const created = yield* threadManagement
+                .dispatch({
                   type: "thread.create",
                   createdBy: "agent",
                   creationSource: "mcp",
@@ -4269,19 +4266,15 @@ const make = Effect.gen(function* () {
                     : { linkOrigin: parent.thread.linkOrigin }),
                   launchedFrom: { threadId: scope.thread.threadId },
                   ...(initialMessage === undefined ? {} : { initialMessage }),
-                }),
-                (result) =>
-                  result.storedEvents
-                    .map(({ event }) => event)
-                    .find((event) => event.type === "thread.created")?.payload.group,
-              ).pipe(
-                Effect.mapError((error) =>
-                  failure(
-                    "orchestration_error",
-                    `Unable to create thread ${index + 1}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                })
+                .pipe(
+                  Effect.mapError((error) =>
+                    failure(
+                      "orchestration_error",
+                      `Unable to create thread ${index + 1}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                    ),
                   ),
-                ),
-              );
+                );
               // A replayed creation that carried no prompt has no run yet.
               if (
                 initialMessage !== undefined &&

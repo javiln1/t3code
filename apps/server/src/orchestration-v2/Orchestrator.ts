@@ -312,7 +312,7 @@ import {
   isForkableSourceRunStatus,
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
-import { canShareGroup, newGroupFor } from "./threadGroups.ts";
+import { canShareGroup } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -5359,7 +5359,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const groupWakeTime = Effect.fnUntraced(function* (
     command: OrchestrationV2Command,
-    filter: { readonly groupId: string } | { readonly threadIds: ReadonlyArray<ThreadId> },
+    filter: { readonly groupId: string },
     now: DateTime.Utc,
   ) {
     // Only listed members count: older subagents still carry their parent's group, and
@@ -5414,13 +5414,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const threadGroupsEnabled =
       (command.group !== undefined || launcher !== undefined) &&
       (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled;
-    // A thread an agent launches joins its launcher's group, and an ungrouped launcher joins a new
-    // one with it.
-    const madeGroup =
-      threadGroupsEnabled && launcher !== undefined && !launcher.group
-        ? newGroupFor(launcher)
-        : undefined;
-    const group = threadGroupsEnabled ? (command.group ?? launcher?.group ?? madeGroup) : undefined;
+    // A thread an agent launches joins only a group its launcher already has.
+    const group = threadGroupsEnabled ? (command.group ?? launcher?.group ?? undefined) : undefined;
     // An awake launcher keeps its group awake, so an ordinary launch reads no other member.
     const launcherIsAwake =
       launcher !== undefined &&
@@ -5430,11 +5425,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (launcher.snoozedUntil == null || DateTime.isLessThanOrEqualTo(launcher.snoozedUntil, now));
     const snoozedUntil =
       launcher !== undefined && group !== undefined && !launcherIsAwake
-        ? yield* groupWakeTime(
-            command,
-            madeGroup === undefined ? { groupId: group.id } : { threadIds: [launcher.id] },
-            now,
-          )
+        ? yield* groupWakeTime(command, { groupId: group.id }, now)
         : null;
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
@@ -5498,15 +5489,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: thread,
     });
-    if (launcher !== undefined && madeGroup !== undefined) {
-      yield* emitEvent({
-        type: "thread.tags-updated",
-        threadId: launcher.id,
-        providerInstanceId: launcher.providerInstanceId,
-        occurredAt: now,
-        payload: { ...launcher, group: madeGroup },
-      });
-    }
     if (command.importedNativeThread !== undefined) {
       const providerThreadId = nativeImportProviderThreadId(
         command.modelSelection.instanceId,
@@ -7988,18 +7970,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         type: "fork",
       }),
     );
-    // A fork the user sees as its own thread stays with its source's group, and an ungrouped
-    // source joins a new one with it. A side chat does not, nor does a fork of a thread that is
-    // deleted or listed under another, whose group may be stale. The source's lock is held here.
-    const groupsFork =
+    // A fork inherits only an existing group. A side chat does not, nor does a fork of a thread
+    // that is deleted or listed under another, whose group may be stale.
+    const group =
       command.sideChat !== true &&
       !sourceDeleted &&
       canShareGroup(sourceProjection.thread) &&
-      (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled;
-    const sourceGroup = sourceProjection.thread.group ?? undefined;
-    const madeGroup =
-      groupsFork && sourceGroup === undefined ? newGroupFor(sourceProjection.thread) : undefined;
-    const group = groupsFork ? (sourceGroup ?? madeGroup) : undefined;
+      sourceProjection.thread.group != null &&
+      (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
+        ? sourceProjection.thread.group
+        : undefined;
     const { targetThread, transfer } = yield* threadForkService
       .plan({
         sourceProjection,
@@ -8031,15 +8011,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: targetThread,
     });
-    if (madeGroup !== undefined) {
-      yield* emitEvent({
-        type: "thread.tags-updated",
-        threadId: sourceProjection.thread.id,
-        providerInstanceId: sourceProjection.thread.providerInstanceId,
-        occurredAt: now,
-        payload: { ...sourceProjection.thread, group: madeGroup },
-      });
-    }
     yield* emitEvent({
       type: "context-transfer.created",
       threadId: command.targetThreadId,
@@ -20702,7 +20673,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   /**
    * `cascadeIds` are the live threads a command cascades to, read under their locks: side chats and
    * subagents for a delete, side chats for an archive or unarchive. `launcher` is the thread whose
-   * group a new thread shares; an ungrouped one is read under its lock.
+   * group a new thread shares.
    */
   const dispatchCommandWithReceipt = Effect.fn("orchestrationV2.dispatch.withReceipt")(function* (
     command: DispatchCommand,
@@ -21202,7 +21173,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     )
       return undefined;
     const launcher = yield* findThread(launchedFrom.threadId);
-    return launcher !== null && launcher.deletedAt === null && canShareGroup(launcher)
+    return launcher?.group && launcher.deletedAt === null && canShareGroup(launcher)
       ? launcher
       : undefined;
   });
@@ -21238,19 +21209,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatch,
       );
     }
-    // Creation groups only with the launcher passed here. An ungrouped one joins a new group, which
-    // rewrites its row, so it is read again under its lock. Joining its group writes only the child.
+    // Creation groups only with the launcher passed here. Joining its group writes only the child.
     if (command.type === "thread.create" && command.group === undefined) {
-      const readLauncher = launcherToGroupWith(command);
-      const create = (launcher: OrchestrationV2AppThread | undefined) =>
-        threadDispatch.withLock(
-          command.threadId,
-          dispatchWithReceiptEffect(command, [], undefined, undefined, launcher),
-        );
-      const launcher = yield* readLauncher;
-      return yield* launcher === undefined || launcher.group
-        ? create(launcher)
-        : threadDispatch.withLock(launcher.id, Effect.flatMap(readLauncher, create));
+      const launcher = yield* launcherToGroupWith(command);
+      return yield* threadDispatch.withLock(
+        command.threadId,
+        dispatchWithReceiptEffect(command, [], undefined, undefined, launcher),
+      );
     }
     // A fork holds its source's lock, so a source deletion and its fork never interleave. A
     // parent's lock comes before its side chats' locks. A side chat fork from a side chat or a

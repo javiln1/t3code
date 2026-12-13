@@ -152,7 +152,7 @@ describe("placeSidebarForkFamily: which forks are active", () => {
   it("lists unsettled forks, and drops settled ones until something new needs the user", () => {
     expect(
       place("active", thread("hq"), [
-        fork("open", working),
+        fork("open", stopped(5)),
         fork("done", { ...finishedUnread(5), ...settledBy(10) }),
       ]).rows,
     ).toEqual(["open"]);
@@ -199,10 +199,11 @@ describe("placeSidebarForkFamily: where a family sits", () => {
     expect(
       sectionOf("snoozed", hq, [fork("f", { ...asking(5), pendingGuestMessageCount: 1 })]),
     ).toBe("active");
-    // A guest wakes a running fork too, which then sits in Working like a woken lone thread.
-    expect(sectionOf("snoozed", hq, [fork("f", { ...working, pendingGuestMessageCount: 1 })])).toBe(
-      "working",
-    );
+    // A guest needs attention even while the fork is running.
+    expect(place("snoozed", hq, [fork("f", { ...working, pendingGuestMessageCount: 1 })])).toEqual({
+      section: "active",
+      rows: ["f"],
+    });
     // An undated failure counts as old.
     const undatedFailure = {
       runtime: runtime("failed"),
@@ -237,22 +238,27 @@ describe("placeSidebarForkFamily: where a family sits", () => {
     );
   });
 
-  it("rule 3: a fork in its working grace does not need the user yet", () => {
-    expect(
-      sectionOf("active", thread("hq"), [fork("f", finishedUnread(5))], {
-        isWorking: (t) => t.id === "f",
-      }),
-    ).toBe("working");
-  });
-
-  it("rule 4: a quiet HQ with a working fork sits in Working, not the inbox", () => {
-    expect(sectionOf("active", thread("hq", stopped(5)), [fork("f", working)])).toBe("working");
-    // Without the Working shelf the family stays in the inbox.
-    expect(
-      sectionOf("active", thread("hq"), [fork("f", working)], { workingShelfEnabled: false }),
-    ).toBe("active");
-    // An HQ that settled on its own stays visible while its fork works.
-    expect(sectionOf("settled", thread("hq", settledBy(5)), [fork("f", working)])).toBe("working");
+  it("keeps the HQ in place and shelves only busy forks, including the exit grace", () => {
+    const busy = fork("busy", working);
+    const grace = fork("grace", finishedUnread(5));
+    const asks = fork("asks", asking(5));
+    for (const hqSection of ["active", "pinned", "working", "settled"] as const) {
+      const result = placeSidebarForkFamily({
+        hq: thread("hq"),
+        hqSection,
+        forks: [busy, grace, asks],
+        isWorking: (t) => t === grace || isThreadWorking(t),
+        workingShelfEnabled: true,
+      });
+      expect(result.section).toBe(hqSection === "pinned" ? "pinned" : "active");
+      expect(result.rowForks).toEqual([asks]);
+      expect(result.workingForks).toEqual([busy, grace]);
+    }
+    expect(place("active", thread("hq"), [busy])).toEqual({ section: "active", rows: [] });
+    expect(place("active", thread("hq"), [busy], { workingShelfEnabled: false })).toEqual({
+      section: "active",
+      rows: ["busy"],
+    });
   });
 
   it("rule 5: otherwise the family sits where the HQ would on its own", () => {

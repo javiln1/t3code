@@ -640,16 +640,7 @@ const launchesThread = McpToolAccess.startsThreads(
           ? {}
           : { workflowRun: input.workflowRun }),
       });
-      const result = yield* (
-        caller === undefined
-          ? launch
-          : SpawnGroup.besideLinkedLaunches(
-              context.threads,
-              caller.id,
-              launch,
-              (launched) => launched.projection.thread.group,
-            )
-      ).pipe(
+      const result = yield* launch.pipe(
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {
             return new OrchestratorMcpFailure({
