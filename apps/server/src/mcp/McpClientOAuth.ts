@@ -155,6 +155,20 @@ function parsePasted(text: string): URL | undefined {
 const sameIdentifier = (left: string, right: string) =>
   left.replace(/\/$/, "") === right.replace(/\/$/, "");
 
+const slackEndpoint = "https://mcp.slack.com/mcp";
+const slackTokenEndpoint = "https://slack.com/api/oauth.v2.user.access";
+// Slack advertises every supported scope, including DMs and sending messages.
+const slackResourceScopes = new Set([
+  "canvases:read",
+  "canvases:write",
+  "channels:history",
+  "channels:read",
+  "groups:history",
+  "groups:read",
+  "search:read.private",
+  "search:read.public",
+]);
+
 const configuredOAuth = (server: ResolvedMcpServer) =>
   server.transport.type === "http" ? server.transport.oauth : undefined;
 const configuredSecret = (server: ResolvedMcpServer) =>
@@ -369,14 +383,20 @@ const make = Effect.gen(function* () {
     if (cached !== undefined && now - cached.at < DISCOVERY_TTL_MS) return cached.value;
     const resource = parseCredentialDestination(url);
     if (resource === undefined) return null;
+    const slack = url === slackEndpoint;
+    if (resource.origin === "https://mcp.slack.com" && !slack) return null;
     const resourcePath = resource.pathname === "/" ? "" : resource.pathname;
     const protectedResource =
       (yield* metadata(`${resource.origin}/.well-known/oauth-protected-resource${resourcePath}`)) ??
       (yield* metadata(`${resource.origin}/.well-known/oauth-protected-resource`)) ??
       (yield* challengedMetadata(resource));
-    // A resource document naming another resource describes some other server (RFC 9728 §3.3).
+    // Slack publishes the bare origin as the resource for its one /mcp endpoint.
     const named = stringOf(protectedResource?.resource);
-    if (named !== undefined && !sameIdentifier(named, url)) {
+    if (
+      named !== undefined &&
+      !sameIdentifier(named, url) &&
+      !(slack && sameIdentifier(named, resource.origin))
+    ) {
       discovered.set(url, { at: now, value: null });
       return null;
     }
@@ -393,7 +413,18 @@ const make = Effect.gen(function* () {
       (issuerPath === ""
         ? undefined
         : yield* metadata(`${issuer.origin}${issuerPath}/.well-known/openid-configuration`));
-    const value = discoveryFrom(issuer.toString(), protectedResource, authServer);
+    let value = discoveryFrom(issuer.toString(), protectedResource, authServer);
+    if (slack && value !== null) {
+      const scopes = value.scopes.filter((scope) => slackResourceScopes.has(scope));
+      // Never fall back to an unspecified grant or forward a sign-in to a different service.
+      value =
+        scopes.length > 0 &&
+        sameIdentifier(value.issuer, resource.origin) &&
+        value.authorizationEndpoint === "https://slack.com/oauth/v2_user/authorize" &&
+        value.tokenEndpoint === slackTokenEndpoint
+          ? { ...value, scopes, registrationEndpoint: undefined }
+          : null;
+    }
     discovered.set(url, { at: now, value });
     return value;
   });
@@ -467,12 +498,27 @@ const make = Effect.gen(function* () {
     }
     // The server's error code only: some descriptions echo the request.
     const sent = stringOf(response.body?.error);
-    const code = sent !== undefined && OAUTH_ERROR_CODES.has(sent) ? sent : "";
+    const slack = endpoint === slackTokenEndpoint && urlOf(server) === slackEndpoint;
+    const slackCodes = [
+      "bad_client_secret",
+      "invalid_client_id",
+      "invalid_code",
+      "bad_redirect_uri",
+    ];
+    const code =
+      sent && (OAUTH_ERROR_CODES.has(sent) || (slack && slackCodes.includes(sent))) ? sent : "";
+    // Slack also reports expired grants in a successful HTTP response.
+    const revoked =
+      slack &&
+      form.grant_type === "refresh_token" &&
+      response.body?.ok === false &&
+      [200, 400, 401].includes(response.status) &&
+      (sent === "invalid_refresh_token" || sent === "token_revoked");
+    const invalidGrant =
+      (response.status === 400 || response.status === 401) && TERMINAL_OAUTH_ERRORS.has(code);
     return yield* new McpClientOAuthError({
       server: server.name,
-      ...((response.status === 400 || response.status === 401) && TERMINAL_OAUTH_ERRORS.has(code)
-        ? { rejected: true }
-        : {}),
+      ...(revoked || invalidGrant ? { rejected: true } : {}),
       detail:
         code === "invalid_client"
           ? `${server.name} didn't accept the client. Check its client ID and secret.`
