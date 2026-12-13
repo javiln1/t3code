@@ -238,7 +238,7 @@ describe("placeSidebarForkFamily: where a family sits", () => {
     );
   });
 
-  it("keeps the HQ in place and shelves only busy forks, including the exit grace", () => {
+  it("keeps a busy HQ in Working only while all active forks are there", () => {
     const busy = fork("busy", working);
     const grace = fork("grace", finishedUnread(5));
     const asks = fork("asks", asking(5));
@@ -254,6 +254,13 @@ describe("placeSidebarForkFamily: where a family sits", () => {
       expect(result.rowForks).toEqual([asks]);
       expect(result.workingForks).toEqual([busy, grace]);
     }
+    expect(place("working", thread("hq", working), [busy])).toEqual({
+      section: "working",
+      rows: [],
+    });
+    expect(
+      sectionOf("working", thread("hq", { ...working, pendingGuestMessageCount: 1 }), [busy]),
+    ).toBe("active");
     expect(place("active", thread("hq"), [busy])).toEqual({ section: "active", rows: [] });
     expect(place("active", thread("hq"), [busy], { workingShelfEnabled: false })).toEqual({
       section: "active",

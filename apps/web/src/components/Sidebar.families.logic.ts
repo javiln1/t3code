@@ -147,7 +147,12 @@ export function placeSidebarForkFamily<T extends FamilyThread>(input: {
       rowForks.push(fork);
     }
   }
-  if (section !== "pinned") section = "active";
+  if (
+    section === "settled" ||
+    (section === "working" && (rowForks.length > 0 || hq.pendingGuestMessageCount))
+  ) {
+    section = "active";
+  }
   return { section, rowForks, workingForks };
 }
 
