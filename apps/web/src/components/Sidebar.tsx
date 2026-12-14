@@ -224,6 +224,7 @@ import {
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
   resolveSidebarReorderableThreadKeys,
+  resolveThreadLastVisitedAt,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   shouldNavigateAfterThreadPark,
@@ -440,6 +441,7 @@ type SidebarOptimisticDrop = {
 
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly localVisits: Readonly<Record<string, string>> | undefined;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
@@ -595,8 +597,12 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
+  const localVisits = useUiStateStore((state) =>
+    workingShelfEnabled ? state.threadLastVisitedAtById : undefined,
+  );
   const partition = partitionSidebarThreads({
     threads,
+    localVisits,
     scopedProjectKeys,
     delegatedUnderParent,
     serverConfigs,
@@ -894,9 +900,16 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     const isThreadSnoozed = (candidate: EnvironmentThreadShell) =>
       serverConfigs.has(candidate.environmentId) &&
       effectiveSnoozed(candidate, { now: preciseNow });
+    const lastVisitedAt = resolveThreadLastVisitedAt(
+      placed.lastVisitedAt,
+      input.localVisits?.[threadKey],
+    );
     const family = placeSidebarForkFamily({
       now: preciseNow,
-      hq: placed,
+      hq:
+        lastVisitedAt !== undefined && placed.lastVisitedAt === undefined
+          ? { ...placed, lastVisitedAt }
+          : placed,
       hqSection,
       forks,
       isWorking: inboxObservation.isWorking,

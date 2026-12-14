@@ -119,11 +119,11 @@ function place(
   return { section: result.section, rows: result.rowForks.map((row) => row.id as string) };
 }
 const sectionOf = (...args: Parameters<typeof place>) => place(...args).section;
-const waitsOnForks = (hq: Thread, forks: readonly Thread[]) =>
+const waitsOnForks = (hqSection: SidebarSection, hq: Thread, forks: readonly Thread[]) =>
   placeSidebarForkFamily({
     now: AT(59),
     hq,
-    hqSection: "active",
+    hqSection,
     forks,
     isWorking: isThreadWorking,
     workingShelfEnabled: true,
@@ -280,12 +280,14 @@ describe("placeSidebarForkFamily: where a family sits", () => {
     const busyToo = fork("busy-too", working);
     for (const hq of [thread("hq"), thread("hq", stopped(5))]) {
       expect(place("active", hq, [busy, busyToo])).toEqual({ section: "working", rows: [] });
-      expect(waitsOnForks(hq, [busy, busyToo])).toBe(true);
+      expect(waitsOnForks("active", hq, [busy, busyToo])).toBe(true);
     }
     // A failure woke this HQ early and the user has already seen it.
     const readWake = thread("hq", { ...snoozedBy(1), ...failed(5), lastVisitedAt: AT(6) });
     expect(sectionOf("active", readWake, [busy])).toBe("working");
-    expect(waitsOnForks(thread("hq", asking(5)), [busy])).toBe(false);
+    expect(waitsOnForks("working", thread("hq", working), [busy])).toBe(false);
+    // Reopening a fork can leave its HQ settled.
+    expect(sectionOf("settled", thread("hq", settledBy(2)), [busy])).toBe("working");
     // Anything the HQ wants from the user keeps it in the inbox.
     for (const state of [
       finishedUnread(5),

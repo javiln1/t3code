@@ -175,7 +175,7 @@ export function placeSidebarForkFamily<T extends FamilyThread>(input: {
   }
   // A quiet, ungrouped HQ follows its forks into Working, labelled as waiting on them.
   if (
-    hqSection === "active" &&
+    section === "active" &&
     rowForks.length === 0 &&
     workingForks.length > 0 &&
     !hq.group &&
