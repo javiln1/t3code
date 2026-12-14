@@ -11882,6 +11882,7 @@
   "f2c2d92538d121a6": "Falló",
   "615d2fdc0a93bb24": "Reactivado",
   "3289313a9cc92802": "Hecho",
+  "384fdced46b7dcbb": "Esperando a la bifurcación",
   "915c92ecde05b381": "Pendiente",
   "231c9f85d96ddef0": ["Incidencia ", ["key"], ": ", ["title"], ", ", ["state"]],
   "aa39617918698ec0": [["count", "plural", { "one": [["count"], " incidencia vinculada"], "other": [["count"], " incidencias vinculadas"] }]],

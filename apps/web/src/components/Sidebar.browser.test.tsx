@@ -1995,13 +1995,29 @@ describe("sidebar fork families", () => {
   });
 
   it("lists a working fork separately and returns it to its HQ when it asks for input", async () => {
-    const hq = shell("hq", "Lead pipeline");
+    using stack = new DisposableStack();
+    const previousVisits = useUiStateStore.getState().threadLastVisitedAtById;
+    stack.defer(() => useUiStateStore.setState({ threadLastVisitedAtById: previousVisits }));
+    const completedAt = "2026-01-01T00:05:00.000Z";
+    const hq = shell("hq", "Lead pipeline", {
+      latestRun: { ...working.latestRun, status: "completed", completedAt },
+    });
     const busy = shell("busy", "Diamond views", { forkOf: "hq", ...working });
+    // Older servers leave visits to the client. The unread HQ stays outside Working.
+    const key = scopedThreadKey(scopeThreadRef(environmentId, hq.id));
+    useUiStateStore.getState().markThreadUnread(key, completedAt);
     await using screen = await renderSidebar([hq, busy], null);
-    const shelf = screen.getByRole("button", { name: /Working/ });
-    await expect.element(shelf).toBeInTheDocument();
+    const shelf = screen.getByTestId("sidebar-working-shelf-toggle");
     await expect.element(screen.getByText("Lead pipeline").first()).toBeInTheDocument();
-    expect(screen.getByText("Diamond views").elements()).toHaveLength(0);
+    await expect.element(shelf).toHaveTextContent("Working1");
+    await userEvent.click(shelf);
+    await expect.element(screen.getByText("Diamond views")).toBeInTheDocument();
+    await act(() => useUiStateStore.getState().markThreadVisited(key, completedAt));
+    await expect.element(shelf).toHaveTextContent("Working2");
+    // The quiet HQ waits in Working beside its fork.
+    const hqCard = screen.getByTestId("sidebar-row-card").filter({ hasText: "Lead pipeline" });
+    await expect.element(hqCard.getByText("Waiting on fork")).toBeInTheDocument();
+    await expect.element(screen.getByText("Diamond views")).toBeInTheDocument();
     const toggle = screen.getByRole("button", { name: "1 fork" });
     expect(toggle.elements()).toHaveLength(0);
 

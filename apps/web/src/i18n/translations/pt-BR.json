@@ -11844,6 +11844,7 @@
   "f2c2d92538d121a6": "Falhou",
   "615d2fdc0a93bb24": "Despertou",
   "3289313a9cc92802": "Pronta",
+  "384fdced46b7dcbb": "Aguardando fork",
   "915c92ecde05b381": "Pendente",
   "231c9f85d96ddef0": ["Issue ", ["key"], ": ", ["title"], ", ", ["state"]],
   "aa39617918698ec0": [["count", "plural", { "one": [["count"], " issue vinculada"], "other": [["count"], " issues vinculadas"] }]],

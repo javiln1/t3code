@@ -823,6 +823,8 @@ export function resolveSidebarThreadStatus(
   gt: ReturnType<typeof useGT>,
   /** The fork whose status a folded HQ shows in place of its own. */
   familyStatusFrom?: SidebarThreadSummary | null,
+  /** A quiet HQ shelved in Working while all its active forks run. */
+  waitingOnFork?: boolean,
 ) {
   const statusThread = familyStatusFrom ?? thread;
   // The fork was ranked by the server's visit, which is all a current server keeps.
@@ -858,14 +860,20 @@ export function resolveSidebarThreadStatus(
           woke: isWoke,
           unread: isUnread,
         }) ??
-        // A fork outranks its HQ when stopped with its reply read: it waits on the user.
-        (familyStatusFrom
+        (waitingOnFork
           ? {
-              label: gt({ context: "workflow run status: it waits on a person" })`Needs you`,
-              icon: "needsYou" as const,
-              className: "text-warning-foreground",
+              label: gt({ context: "thread status: idle while its forks run" })`Waiting on fork`,
+              icon: "waiting" as const,
+              className: "text-muted-foreground",
             }
-          : null));
+          : // A fork outranks its HQ when stopped with its reply read: it waits on the user.
+            familyStatusFrom
+            ? {
+                label: gt({ context: "workflow run status: it waits on a person" })`Needs you`,
+                icon: "needsYou" as const,
+                className: "text-warning-foreground",
+              }
+            : null));
   return { status, topStatus, isWoke, isUnread };
 }
 
@@ -873,7 +881,7 @@ export function ThreadTopStatusLabel(props: {
   topStatus: NonNullable<ReturnType<typeof resolveSidebarThreadStatus>["topStatus"]>;
   status: ThreadListStatus;
   thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime">;
-  /** The status is a fork's, shown on its folded HQ. */
+  /** The status comes from the thread's forks: a folded HQ, or one waiting on them. */
   inFork?: boolean | undefined;
 }) {
   const { topStatus, status, thread } = props;
@@ -981,6 +989,8 @@ type SidebarThreadRowProps = {
   familyForks?: readonly SidebarThreadSummary[] | undefined;
   familyOpen?: boolean | undefined;
   onToggleFamily?: ((hqKey: string) => void) | undefined;
+  /** A quiet HQ shelved in Working while all its active forks run. */
+  waitingOnFork?: boolean | undefined;
   /** The fork whose status the folded HQ card shows in place of its own. */
   familyStatusFrom?: SidebarThreadSummary | null | undefined;
   /** The open thread, when it is one of the forks. */
@@ -1165,6 +1175,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     props.wokeAt,
     gt,
     props.familyStatusFrom,
+    props.waitingOnFork,
   );
   const shouldRecede = shouldRecedeThreadListRow({
     status,
@@ -1701,7 +1712,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       topStatus={topStatus}
       status={status}
       thread={statusThread}
-      inFork={props.familyStatusFrom != null}
+      inFork={props.familyStatusFrom != null || props.waitingOnFork}
     />
   ) : null;
   const itemNode = (token: SidebarRowToken): ReactNode => {
@@ -2151,7 +2162,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       <AlarmClockIcon aria-hidden className="size-3" />
                       <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
                     </span>
-                  ) : (inFolder || isWokeStatus || props.familyStatusFrom) && topStatus ? (
+                  ) : (inFolder || isWokeStatus || props.familyStatusFrom || props.waitingOnFork) &&
+                    topStatus ? (
                     // Folder rows have no status line, so the status takes the time slot.
                     // Outline rows keep the room for the title and show the icon alone.
                     <span

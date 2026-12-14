@@ -105,6 +105,7 @@ function place(
   options: { workingShelfEnabled?: boolean; isWorking?: (thread: Thread) => boolean } = {},
 ) {
   const result = placeSidebarForkFamily({
+    now: AT(59),
     hq,
     hqSection,
     forks,
@@ -114,6 +115,15 @@ function place(
   return { section: result.section, rows: result.rowForks.map((row) => row.id as string) };
 }
 const sectionOf = (...args: Parameters<typeof place>) => place(...args).section;
+const waitsOnForks = (hqSection: SidebarSection, hq: Thread, forks: readonly Thread[]) =>
+  placeSidebarForkFamily({
+    now: AT(59),
+    hq,
+    hqSection,
+    forks,
+    isWorking: isThreadWorking,
+    workingShelfEnabled: true,
+  }).waitingOnForks;
 
 describe("groupSidebarForkFamilies", () => {
   const group = (threads: readonly Thread[]) => {
@@ -238,12 +248,13 @@ describe("placeSidebarForkFamily: where a family sits", () => {
     );
   });
 
-  it("keeps a busy HQ in Working only while all active forks are there", () => {
+  it("puts the HQ in Working only while all active forks are there", () => {
     const busy = fork("busy", working);
     const grace = fork("grace", finishedUnread(5));
     const asks = fork("asks", asking(5));
     for (const hqSection of ["active", "pinned", "working", "settled"] as const) {
       const result = placeSidebarForkFamily({
+        now: AT(59),
         hq: thread("hq"),
         hqSection,
         forks: [busy, grace, asks],
@@ -261,7 +272,34 @@ describe("placeSidebarForkFamily: where a family sits", () => {
     expect(
       sectionOf("working", thread("hq", { ...working, pendingGuestMessageCount: 1 }), [busy]),
     ).toBe("active");
-    expect(place("active", thread("hq"), [busy])).toEqual({ section: "active", rows: [] });
+    // A quiet HQ waits there on its forks; a busy one keeps its own status.
+    const busyToo = fork("busy-too", working);
+    for (const hq of [thread("hq"), thread("hq", stopped(5))]) {
+      expect(place("active", hq, [busy, busyToo])).toEqual({ section: "working", rows: [] });
+      expect(waitsOnForks("active", hq, [busy, busyToo])).toBe(true);
+    }
+    // A failure woke this HQ early and the user has already seen it.
+    const readWake = thread("hq", { ...snoozedBy(1), ...failed(5), lastVisitedAt: AT(6) });
+    expect(sectionOf("active", readWake, [busy])).toBe("working");
+    expect(waitsOnForks("working", thread("hq", working), [busy])).toBe(false);
+    // Reopening a fork can leave its HQ settled.
+    expect(sectionOf("settled", thread("hq", settledBy(2)), [busy])).toBe("working");
+    // Anything the HQ wants from the user keeps it in the inbox.
+    for (const state of [
+      finishedUnread(5),
+      failed(5),
+      asking(5),
+      approval,
+      { pendingGuestMessageCount: 1 },
+      { pendingSubagentRequest: "approval" as const },
+      { interactionMode: "plan" as const, hasActionableProposedPlan: true },
+      { snoozedAt: AT(1), snoozedUntil: AT(2), lastVisitedAt: AT(0) },
+    ]) {
+      expect(sectionOf("active", thread("hq", state), [busy])).toBe("active");
+    }
+    expect(sectionOf("active", thread("hq", { group: { id: "g", name: "Group" } }), [busy])).toBe(
+      "active",
+    );
     expect(place("active", thread("hq"), [busy], { workingShelfEnabled: false })).toEqual({
       section: "active",
       rows: ["busy"],
@@ -359,6 +397,7 @@ describe("resolveLineageForkLabel", () => {
   it("leaves a snoozed fork out of active rows until it wakes", () => {
     const snoozedFork = fork("snoozed", { ...stopped(10), ...snoozedBy(10) });
     const placed = placeSidebarForkFamily({
+      now: AT(59),
       hq: thread("hq", settledBy(0)),
       hqSection: "settled",
       forks: [snoozedFork],
@@ -370,6 +409,7 @@ describe("resolveLineageForkLabel", () => {
     expect(placed.section).toBe("settled");
 
     const woken = placeSidebarForkFamily({
+      now: AT(59),
       hq: thread("hq", settledBy(0)),
       hqSection: "settled",
       forks: [snoozedFork],
