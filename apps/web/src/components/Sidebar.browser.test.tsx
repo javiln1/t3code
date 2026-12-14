@@ -1591,8 +1591,12 @@ describe("sidebar fork families", () => {
     await using screen = await renderSidebar([hq, busy], null);
     const shelf = screen.getByRole("button", { name: /Working/ });
     await expect.element(shelf).toBeInTheDocument();
-    await expect.element(screen.getByText("Lead pipeline").first()).toBeInTheDocument();
-    expect(screen.getByText("Diamond views").elements()).toHaveLength(0);
+    expect(screen.getByText("Lead pipeline").elements()).toHaveLength(0);
+    await userEvent.click(shelf);
+    // The quiet HQ waits in Working beside its fork.
+    const hqCard = screen.getByTestId("sidebar-row-card").filter({ hasText: "Lead pipeline" });
+    await expect.element(hqCard.getByText("Waiting on fork")).toBeInTheDocument();
+    await expect.element(screen.getByText("Diamond views")).toBeInTheDocument();
     const toggle = screen.getByRole("button", { name: "1 fork" });
     expect(toggle.elements()).toHaveLength(0);
 

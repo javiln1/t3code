@@ -818,6 +818,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   });
   const families = groupSidebarForkFamilies(visible, threadShellKey, forkParentKey);
   const rowForksByHqKey = new Map<string, readonly EnvironmentThreadShell[]>();
+  const waitingOnForkKeys = new Set<string>();
   const dropOverride = (
     thread: EnvironmentThreadShell,
     threadKey: string,
@@ -894,6 +895,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       serverConfigs.has(candidate.environmentId) &&
       effectiveSnoozed(candidate, { now: preciseNow });
     const family = placeSidebarForkFamily({
+      now: preciseNow,
       hq: placed,
       hqSection,
       forks,
@@ -902,6 +904,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       workingShelfEnabled,
     });
     workingForks.push(...family.workingForks);
+    if (family.waitingOnForks && dropped === null) waitingOnForkKeys.add(threadKey);
     if (family.rowForks.length > 0) {
       rowForksByHqKey.set(
         threadKey,
@@ -981,6 +984,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     hqKeyByForkKey: families.hqKeyByForkKey,
     forksByHqKey: families.forksByHqKey,
     rowForksByHqKey,
+    waitingOnForkKeys,
     forkThreads: [...families.forksByHqKey.values()].flat(),
     snoozeNow: preciseNow,
     inboxReturnAt: inboxReturnedAt,
@@ -1572,6 +1576,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     hqKeyByForkKey,
     familyForks,
     allFamilyForks,
+    waitingOnForkKeys,
     isFamilyOpen,
     toggleFamily,
     orderedThreadKeys: allOrderedThreadKeys,
@@ -4096,6 +4101,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           familyForks={forks.length > 0 ? forks : undefined}
                           familyOpen={familyOpen}
                           onToggleFamily={toggleFamilyStable}
+                          waitingOnFork={section === "working" && waitingOnForkKeys.has(threadKey)}
                           familyStatusFrom={
                             forks.length > 0 && !familyOpen
                               ? pickSidebarFamilyStatusSource(thread, forks)

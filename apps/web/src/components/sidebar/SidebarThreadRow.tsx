@@ -762,6 +762,8 @@ type SidebarThreadRowProps = {
   familyForks?: readonly SidebarThreadSummary[] | undefined;
   familyOpen?: boolean | undefined;
   onToggleFamily?: ((hqKey: string) => void) | undefined;
+  /** A quiet HQ shelved in Working while all its active forks run. */
+  waitingOnFork?: boolean | undefined;
   /** The fork whose status the folded HQ card shows in place of its own. */
   familyStatusFrom?: SidebarThreadSummary | null | undefined;
   /** The open thread, when it is one of the forks. */
@@ -1036,14 +1038,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           className: "text-muted-foreground",
         }
       : (runStatus ??
-        // A fork outranks its HQ when stopped with its reply read: it waits on the user.
-        (props.familyStatusFrom
+        (props.waitingOnFork
           ? {
-              label: gt({ context: "workflow run status: it waits on a person" })`Needs you`,
-              icon: "needsYou" as const,
-              className: "text-warning-foreground",
+              label: gt({ context: "thread status: idle while its forks run" })`Waiting on fork`,
+              icon: "waiting" as const,
+              className: "text-muted-foreground",
             }
-          : null));
+          : // A fork outranks its HQ when stopped with its reply read: it waits on the user.
+            props.familyStatusFrom
+            ? {
+                label: gt({ context: "workflow run status: it waits on a person" })`Needs you`,
+                icon: "needsYou" as const,
+                className: "text-warning-foreground",
+              }
+            : null));
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1587,7 +1595,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       />
     ) : (
       <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
-        {props.familyStatusFrom ? <GitForkIcon aria-hidden className="size-3 shrink-0" /> : null}
+        {props.familyStatusFrom || props.waitingOnFork ? (
+          <GitForkIcon aria-hidden className="size-3 shrink-0" />
+        ) : null}
         <TopStatusIcon icon={topStatus.icon} className="size-4" />
         {/* Not a live region: a collapsed sidebar is inert, so
             BackgroundThreadAnnouncer and the open thread's
@@ -2042,7 +2052,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         </>
                       }
                     />
-                  ) : (inFolder || props.familyStatusFrom) && topStatus ? (
+                  ) : (inFolder || props.familyStatusFrom || props.waitingOnFork) && topStatus ? (
                     // Folder rows have no status line, so the status takes the time slot.
                     // Outline rows keep the room for the title and show the icon alone.
                     <span
