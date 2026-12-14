@@ -116,6 +116,7 @@ function isSidebarForkActive<T extends FamilyThread>(
 function isSidebarHqQuiet(hq: FamilyThread, now: string): boolean {
   if (resolveSidebarRowStatus(hq) !== "ready" || hasUnseenCompletion(hq)) return false;
   if (hq.interactionMode === "plan" && hq.hasActionableProposedPlan) return false;
+  if (hq.settledOverride === "settled") return true;
   const wokeAt = timestampMs(threadWokeAt(hq, { now }));
   if (wokeAt === null) return true;
   const visitedAt = timestampMs(hq.lastVisitedAt);

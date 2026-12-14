@@ -13,6 +13,7 @@ import {
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
+import { useShallow } from "zustand/react/shallow";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -441,7 +442,7 @@ type SidebarOptimisticDrop = {
 
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
-  readonly localVisits: Readonly<Record<string, string>> | undefined;
+  readonly localVisits: ReadonlyMap<string, string | undefined> | undefined;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
@@ -495,6 +496,15 @@ function forkParentKey(
   return lineage.relationshipToParent === "fork" && lineage.parentThreadId !== null
     ? threadShellKey({ environmentId: thread.environmentId, id: lineage.parentThreadId })
     : null;
+}
+
+// Older servers update the viewed thread's local visit on every streaming tick.
+// Only an idle parent can move shelves as a result of a visit.
+function localVisitHqKeys(threads: readonly EnvironmentThreadShell[]) {
+  const candidates = threads.filter((t) => t.lastVisitedAt === undefined && !isThreadWorking(t));
+  if (candidates.length === 0) return [];
+  const parents = new Set(threads.map(forkParentKey));
+  return candidates.map(threadShellKey).filter((key) => parents.has(key));
 }
 
 const NO_DRAGGED_ORDER: readonly string[] = [];
@@ -597,8 +607,13 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
-  const localVisits = useUiStateStore((state) =>
-    workingShelfEnabled ? state.threadLastVisitedAtById : undefined,
+  const visitKeys = workingShelfEnabled ? localVisitHqKeys(threads) : [];
+  const localVisits = useUiStateStore(
+    useShallow((state) =>
+      visitKeys.length === 0
+        ? undefined
+        : new Map(visitKeys.map((key) => [key, state.threadLastVisitedAtById[key]])),
+    ),
   );
   const partition = partitionSidebarThreads({
     threads,
@@ -902,7 +917,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       effectiveSnoozed(candidate, { now: preciseNow });
     const lastVisitedAt = resolveThreadLastVisitedAt(
       placed.lastVisitedAt,
-      input.localVisits?.[threadKey],
+      input.localVisits?.get(threadKey),
     );
     const family = placeSidebarForkFamily({
       now: preciseNow,
