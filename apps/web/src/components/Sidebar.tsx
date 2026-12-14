@@ -13,6 +13,7 @@ import {
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
+import { useShallow } from "zustand/react/shallow";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -224,6 +225,7 @@ import {
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
   resolveSidebarReorderableThreadKeys,
+  resolveThreadLastVisitedAt,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   shouldNavigateAfterThreadPark,
@@ -440,6 +442,7 @@ type SidebarOptimisticDrop = {
 
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly localVisits: ReadonlyMap<string, string | undefined> | undefined;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
@@ -493,6 +496,15 @@ function forkParentKey(
   return lineage.relationshipToParent === "fork" && lineage.parentThreadId !== null
     ? threadShellKey({ environmentId: thread.environmentId, id: lineage.parentThreadId })
     : null;
+}
+
+// Older servers update the viewed thread's local visit on every streaming tick.
+// Only an idle parent can move shelves as a result of a visit.
+function localVisitHqKeys(threads: readonly EnvironmentThreadShell[]) {
+  const candidates = threads.filter((t) => t.lastVisitedAt === undefined && !isThreadWorking(t));
+  if (candidates.length === 0) return [];
+  const parents = new Set(threads.map(forkParentKey));
+  return candidates.map(threadShellKey).filter((key) => parents.has(key));
 }
 
 const NO_DRAGGED_ORDER: readonly string[] = [];
@@ -595,8 +607,17 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
+  const visitKeys = workingShelfEnabled ? localVisitHqKeys(threads) : [];
+  const localVisits = useUiStateStore(
+    useShallow((state) =>
+      visitKeys.length === 0
+        ? undefined
+        : new Map(visitKeys.map((key) => [key, state.threadLastVisitedAtById[key]])),
+    ),
+  );
   const partition = partitionSidebarThreads({
     threads,
+    localVisits,
     scopedProjectKeys,
     delegatedUnderParent,
     serverConfigs,
@@ -818,6 +839,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   });
   const families = groupSidebarForkFamilies(visible, threadShellKey, forkParentKey);
   const rowForksByHqKey = new Map<string, readonly EnvironmentThreadShell[]>();
+  const waitingOnForkKeys = new Set<string>();
   const dropOverride = (
     thread: EnvironmentThreadShell,
     threadKey: string,
@@ -893,8 +915,16 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     const isThreadSnoozed = (candidate: EnvironmentThreadShell) =>
       serverConfigs.has(candidate.environmentId) &&
       effectiveSnoozed(candidate, { now: preciseNow });
+    const lastVisitedAt = resolveThreadLastVisitedAt(
+      placed.lastVisitedAt,
+      input.localVisits?.get(threadKey),
+    );
     const family = placeSidebarForkFamily({
-      hq: placed,
+      now: preciseNow,
+      hq:
+        lastVisitedAt !== undefined && placed.lastVisitedAt === undefined
+          ? { ...placed, lastVisitedAt }
+          : placed,
       hqSection,
       forks,
       isWorking: inboxObservation.isWorking,
@@ -902,6 +932,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       workingShelfEnabled,
     });
     workingForks.push(...family.workingForks);
+    if (family.waitingOnForks && dropped === null) waitingOnForkKeys.add(threadKey);
     if (family.rowForks.length > 0) {
       rowForksByHqKey.set(
         threadKey,
@@ -981,6 +1012,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     hqKeyByForkKey: families.hqKeyByForkKey,
     forksByHqKey: families.forksByHqKey,
     rowForksByHqKey,
+    waitingOnForkKeys,
     forkThreads: [...families.forksByHqKey.values()].flat(),
     snoozeNow: preciseNow,
     inboxReturnAt: inboxReturnedAt,
@@ -1572,6 +1604,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     hqKeyByForkKey,
     familyForks,
     allFamilyForks,
+    waitingOnForkKeys,
     isFamilyOpen,
     toggleFamily,
     orderedThreadKeys: allOrderedThreadKeys,
@@ -4096,6 +4129,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           familyForks={forks.length > 0 ? forks : undefined}
                           familyOpen={familyOpen}
                           onToggleFamily={toggleFamilyStable}
+                          waitingOnFork={section === "working" && waitingOnForkKeys.has(threadKey)}
                           familyStatusFrom={
                             forks.length > 0 && !familyOpen
                               ? pickSidebarFamilyStatusSource(thread, forks)
