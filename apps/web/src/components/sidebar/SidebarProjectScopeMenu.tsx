@@ -10,14 +10,19 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
+  useEffect,
   useReducer,
   useRef,
   useState,
 } from "react";
 
+import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { shortcutLabelForCommand } from "~/keybindings";
+import { isModelPickerOpen } from "~/modelPickerVisibility";
+import { registerCommands } from "~/shortcuts/dispatcher";
 import type { SidebarProjectSnapshot } from "~/sidebarProjectGrouping";
 import { textDirection } from "~/textDirection";
 import { SidebarEnvironmentFilter } from "./SidebarEnvironmentFilter";
@@ -36,6 +41,7 @@ import {
   ComboboxSearchInput,
   ComboboxTrigger,
 } from "../ui/combobox";
+import { useSidebar } from "../ui/sidebar";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { SidebarHeaderIconButton } from "./SidebarThreadHeader";
 
@@ -139,6 +145,39 @@ export function SidebarProjectScopeMenu({
   // Safari may click after Ctrl+click opens settings; suppress that selection until the picker reopens.
   const suppressNextScopeChangeRef = useRef(false);
 
+  const { isMobile, setOpen, setOpenMobile } = useSidebar();
+  const setMenuOpen = (open: boolean) => {
+    if (open) {
+      suppressNextScopeChangeRef.current = false;
+      setPopupMounted(true);
+    }
+    if (!open) combobox.clearHighlight();
+    dispatchMenu({ type: "open-changed", open });
+  };
+  const toggleProjects = useStableCallback((event: KeyboardEvent) => {
+    if (isCommandPaletteOpen() || isModelPickerOpen()) return false;
+    if (
+      !menuState.open &&
+      event.target instanceof Element &&
+      event.target.closest('[role="dialog"]:not([data-sidebar])')
+    )
+      return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (!menuState.open) {
+      if (isMobile) setOpenMobile(true);
+      else setOpen(true);
+    }
+    setMenuOpen(!menuState.open);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- register only while the Projects button is mounted
+  useEffect(
+    () => registerCommands({ "sidebar.projects": toggleProjects }, { capture: true }),
+    [toggleProjects],
+  );
+
   // Keeping string keys available while closed lets Base UI track selectedIndex before open
   // without allocating row maps or search sets.
   const baseKeys: readonly string[] = [
@@ -225,6 +264,11 @@ export function SidebarProjectScopeMenu({
     scopeGroups,
   };
 
+  const label = filtered
+    ? gt`${{ projects: projectLabel }} · ${{ environments: environmentLabel }}`
+    : projectLabel;
+  const shortcut = shortcutLabelForCommand(keybindings, "sidebar.projects");
+
   return (
     <Combobox
       items={orderedKeys}
@@ -235,12 +279,7 @@ export function SidebarProjectScopeMenu({
       open={menuState.open}
       onOpenChange={(open, eventDetails) => {
         if (eventDetails.isCanceled) return;
-        if (open) {
-          suppressNextScopeChangeRef.current = false;
-          setPopupMounted(true);
-        }
-        if (!open) combobox.clearHighlight();
-        dispatchMenu({ type: "open-changed", open });
+        setMenuOpen(open);
       }}
       onOpenChangeComplete={(open) => {
         if (!open) setPopupMounted(false);
@@ -273,11 +312,8 @@ export function SidebarProjectScopeMenu({
         ref={triggerRef}
         render={
           <SidebarHeaderIconButton
-            label={
-              filtered
-                ? gt`${{ projects: projectLabel }} · ${{ environments: environmentLabel }}`
-                : projectLabel
-            }
+            label={label}
+            tooltip={shortcut ? gt`${{ action: label }} (${{ shortcut }})` : label}
           />
         }
       >
