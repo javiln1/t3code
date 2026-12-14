@@ -1,3 +1,4 @@
+import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { toSortableTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import {
   isListedThreadLineage,
@@ -56,7 +57,15 @@ export function groupSidebarForkFamilies<T>(
 type FamilyThread = Parameters<typeof resolveSidebarRowStatus>[0] &
   Pick<
     SidebarThreadSummary,
-    "pendingUserInputAt" | "settledOverride" | "settledAt" | "snoozedAt" | "pinnedAt"
+    | "pendingUserInputAt"
+    | "settledOverride"
+    | "settledAt"
+    | "snoozedAt"
+    | "snoozedUntil"
+    | "pinnedAt"
+    | "group"
+    | "interactionMode"
+    | "hasActionableProposedPlan"
   > & {
     readonly source?: Pick<SidebarThreadSummary["source"], "pendingRuntimeRequest">;
   };
@@ -107,9 +116,20 @@ function isSidebarForkActive<T extends FamilyThread>(
   return callAt !== null && (settledAt === null || callAt > settledAt);
 }
 
+function isSidebarHqQuiet(hq: FamilyThread, now: string): boolean {
+  if (resolveSidebarRowStatus(hq) !== "ready" || hasUnseenCompletion(hq)) return false;
+  if (hq.interactionMode === "plan" && hq.hasActionableProposedPlan) return false;
+  if (hq.settledOverride === "settled") return true;
+  const wokeAt = timestampMs(threadWokeAt(hq, { now }));
+  if (wokeAt === null) return true;
+  const visitedAt = timestampMs(hq.lastVisitedAt);
+  return visitedAt !== null && visitedAt >= wokeAt;
+}
+
 /** A snoozed HQ parks the whole family until a fork asks, fails or replies after the snooze. */
 export function placeSidebarForkFamily<T extends FamilyThread>(input: {
   readonly hq: T;
+  readonly now: string;
   /** Where the HQ sits on its own, by the sidebar's usual rules. */
   readonly hqSection: SidebarSection;
   readonly forks: readonly T[];
@@ -120,7 +140,9 @@ export function placeSidebarForkFamily<T extends FamilyThread>(input: {
   const { hq, hqSection, isWorking, isSnoozed } = input;
   const active = input.forks.filter((fork) => isSidebarForkActive(fork, isSnoozed));
   const workingForks: T[] = [];
-  if (active.length === 0) return { section: hqSection, rowForks: active, workingForks };
+  if (active.length === 0) {
+    return { section: hqSection, rowForks: active, workingForks, waitingOnForks: false };
+  }
   let section = hqSection;
   if (section === "snoozed") {
     // The HQ's own wake-ups follow the usual snooze rules. An undated request wakes a working
@@ -134,7 +156,9 @@ export function placeSidebarForkFamily<T extends FamilyThread>(input: {
         (callAt === Number.POSITIVE_INFINITY || !isWorking(fork))
       );
     };
-    if (!active.some(wakes)) return { section, rowForks: active, workingForks };
+    if (!active.some(wakes)) {
+      return { section, rowForks: active, workingForks, waitingOnForks: false };
+    }
     section = hq.pinnedAt != null ? "pinned" : "active";
   }
 
@@ -153,7 +177,17 @@ export function placeSidebarForkFamily<T extends FamilyThread>(input: {
   ) {
     section = "active";
   }
-  return { section, rowForks, workingForks };
+  // A quiet, ungrouped HQ follows its forks into Working, labelled as waiting on them.
+  if (
+    section === "active" &&
+    rowForks.length === 0 &&
+    workingForks.length > 0 &&
+    !hq.group &&
+    isSidebarHqQuiet(hq, input.now)
+  ) {
+    return { section: "working" as const, rowForks, workingForks, waitingOnForks: true };
+  }
+  return { section, rowForks, workingForks, waitingOnForks: false };
 }
 
 /** The latest inbox moment among a family's forks, by the inbox's own sort, so a fork lifts it. */
