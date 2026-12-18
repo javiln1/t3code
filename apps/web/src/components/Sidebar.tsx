@@ -4549,7 +4549,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onToggleFamily={toggleFamilyStable}
                           waitingOnFork={waitingOnForkKeys.has(threadKey)}
                           familyStatusFrom={
-                            forks.length > 0 && !familyOpen
+                            forks.length > 0 && !familyOpen && !waitingOnForkKeys.has(threadKey)
                               ? (() => {
                                   if (localVisits === undefined) {
                                     return pickSidebarFamilyStatusSource(thread, forks);
