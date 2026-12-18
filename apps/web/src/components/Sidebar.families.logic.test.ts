@@ -301,9 +301,15 @@ describe("placeSidebarForkFamily: where a family sits", () => {
     ]) {
       expect(sectionOf("active", thread("hq", state), [busy])).toBe("active");
     }
-    expect(sectionOf("active", thread("hq", { group: { id: "g", name: "Group" } }), [busy])).toBe(
-      "active",
-    );
+    // A group changes nothing. A pinned HQ stays put, but still says what it waits on.
+    const grouped = thread("hq", { group: { id: "g", name: "Group" } });
+    expect(sectionOf("active", grouped, [busy])).toBe("working");
+    expect(waitsOnForks("active", grouped, [busy])).toBe(true);
+    expect(waitsOnForks("pinned", thread("hq", { pinnedAt: AT(0) }), [busy])).toBe(true);
+    expect(
+      waitsOnForks("pinned", thread("hq", { pinnedAt: AT(0), ...finishedUnread(5) }), [busy]),
+    ).toBe(false);
+    expect(waitsOnForks("pinned", thread("hq", { pinnedAt: AT(0) }), [busy, asks])).toBe(false);
     expect(place("active", thread("hq"), [busy], { workingShelfEnabled: false })).toEqual({
       section: "active",
       rows: ["busy"],

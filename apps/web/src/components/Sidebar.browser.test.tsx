@@ -50,6 +50,7 @@ import {
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
 import { useEnvironmentIdentities } from "../state/environments";
+import { readEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -1551,7 +1552,7 @@ describe("sidebar fork families", () => {
     expect(needsYou().elements()).toHaveLength(1);
   });
 
-  it("keeps a busy family in its group and shows only the open family on collapse", async () => {
+  it("lists a busy family under its group in Working, collapsed apart from the group in Active", async () => {
     using stack = new DisposableStack();
     const key = "t3code:sidebar:collapsed-groups";
     const previous = localStorage.getItem(key);
@@ -1569,20 +1570,262 @@ describe("sidebar fork families", () => {
       ],
       "leads",
     );
-    await expect.element(screen.getByText("Intake forms").first()).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /Working/ }));
-    const reminder = screen.getByTestId("sidebar-row-card").filter({ hasText: "Call reminders" });
-    await expect.element(reminder).toBeInTheDocument();
-    const heading = screen.getByText("Launches", { exact: true });
-    await userEvent.click(heading);
-    await expect.element(screen.getByText("Intake forms")).not.toBeInTheDocument();
-    await expect.element(reminder).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("sidebar-working-shelf-toggle"));
+    const heading = (section: string) =>
+      screen.container.querySelector<HTMLButtonElement>(
+        `button[data-sidebar-row="group:${section}:launches"]`,
+      )!;
+    await expect.element(heading("working")).toHaveAttribute("aria-expanded", "true");
+    const inWorking = (name: RegExp) =>
+      screen.getByTestId("sidebar-row-outline").and(screen.getByRole("button", { name }));
+    // The quiet HQ waits beside its fork, under the same heading, with a visible Working icon.
+    const hqRow = inWorking(/Intake forms.*Waiting on fork/);
+    const forkRow = inWorking(/Call reminders.*Working/);
+    await expect.element(hqRow).toBeInTheDocument();
+    await expect.element(forkRow).toBeInTheDocument();
+    const workingIcon = forkRow.element().querySelector("svg.lucide-circle-dashed");
+    expect(workingIcon).not.toBeNull();
+    await expect.element(page.elementLocator(workingIcon!)).toBeVisible();
+
+    await userEvent.click(heading("active"));
+    await expect.element(heading("active")).toHaveAttribute("aria-expanded", "false");
+    expect(heading("working").getAttribute("aria-expanded")).toBe("true");
+    // The open fork keeps its family listed in the closed group.
     await expect.element(screen.getByText("Funnel metrics").first()).toBeInTheDocument();
     await expect
       .element(screen.getByTestId("sidebar-fork-row"))
       .toHaveAttribute("aria-current", "page");
-    await userEvent.click(heading);
-    await expect.element(screen.getByText("Intake forms").first()).toBeInTheDocument();
+
+    await userEvent.click(heading("working"));
+    await expect.element(screen.getByText("Intake forms")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Call reminders")).not.toBeInTheDocument();
+  });
+
+  it("maps Working group Pin/Unpin safely across forks, snoozed pins, and moved HQs", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    __setClientSettingsForTests({ ...previousSettings, confirmThreadUnpin: false });
+    const dispatch = vi.fn().mockResolvedValue({ _tag: "Success", value: undefined });
+    vi.mocked(useOrchestrationCommand).mockReturnValue(dispatch);
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    stack.defer(() => {
+      __setClientSettingsForTests(previousSettings);
+      vi.mocked(useOrchestrationCommand).mockReset();
+      vi.mocked(readEnvironmentScope).mockReset();
+      vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+    });
+    const dispatchedIds = () =>
+      dispatch.mock.calls
+        .map((call) => (call[0] as { input?: { threadId?: string } } | undefined)?.input?.threadId)
+        .filter((id): id is string => id !== undefined);
+
+    const group = { id: "launches", name: "Launches" };
+    const otherGroup = { id: "ops", name: "Ops" };
+    const unpinnedThreads = [
+      shell("forms", "Intake forms", { group }),
+      shell("reminders", "Call reminders", { group, forkOf: "forms", ...working }),
+    ];
+    await using screen = await renderSidebar(unpinnedThreads, null);
+    await userEvent.click(screen.getByTestId("sidebar-working-shelf-toggle"));
+    const workingActions = () =>
+      screen.container.querySelector<HTMLButtonElement>(
+        'button[data-sidebar-action-for="group:working:launches"]',
+      )!;
+    await userEvent.click(workingActions());
+    await userEvent.click(page.getByRole("menuitem", { name: "Pin group" }));
+    expect(dispatchedIds()).toEqual(["forms"]);
+
+    // When the group is already pinned, its Working heading offers Unpin group and unpins the HQ.
+    dispatch.mockClear();
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      shell("forms", "Intake forms", { group, pinnedAt: "2026-01-01T00:00:00.000Z" }),
+      shell("reminders", "Call reminders", { group, forkOf: "forms", ...working }),
+    ]);
+    await screen.rerender(sidebar());
+    await userEvent.click(workingActions());
+    await userEvent.click(page.getByRole("menuitem", { name: "Unpin group" }));
+    expect(dispatchedIds()).toEqual(["forms"]);
+
+    // A snoozed pinned sibling does not turn an unpinned Active group's menu into Unpin group.
+    dispatch.mockClear();
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      shell("forms", "Intake forms", { group }),
+      shell("snoozed-pin", "Snoozed pin", {
+        group,
+        pinnedAt: "2026-01-01T00:00:00.000Z",
+        snoozedAt: "2026-01-01T00:00:00.000Z",
+        snoozedUntil: "2099-01-01T00:00:00.000Z",
+      }),
+    ]);
+    await screen.rerender(sidebar());
+    const activeActions = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-action-for="group:active:launches"]',
+    )!;
+    await userEvent.click(activeActions);
+    await userEvent.click(page.getByRole("menuitem", { name: "Pin group" }));
+    expect(dispatchedIds()).toEqual(["forms"]);
+
+    // If a fork's HQ moved to another group, the old Working heading disables Pin group.
+    dispatch.mockClear();
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      shell("forms", "Intake forms", { group: otherGroup }),
+      shell("reminders", "Call reminders", { group, forkOf: "forms", ...working }),
+    ]);
+    await screen.rerender(sidebar());
+    await userEvent.click(workingActions());
+    await expect
+      .element(page.getByRole("menuitem", { name: "Pin group" }))
+      .toHaveAttribute("aria-disabled", "true");
+    expect(dispatchedIds()).toEqual([]);
+  });
+
+  it("says a quiet pinned HQ waits on its running fork", async () => {
+    await using screen = await renderSidebar(
+      [
+        shell("hq", "Lead pipeline", { pinnedAt: "2026-01-01T00:00:00.000Z" }),
+        shell("busy", "Diamond views", { forkOf: "hq", ...working }),
+      ],
+      null,
+    );
+    const hqCard = screen.getByTestId("sidebar-row-card").filter({ hasText: "Lead pipeline" });
+    await expect.element(hqCard.getByText("Waiting on fork")).toBeInTheDocument();
+    await expect
+      .element(screen.getByTestId("sidebar-working-shelf-toggle"))
+      .toHaveTextContent("Working1");
+  });
+
+  it.each([
+    ["on its own", undefined],
+    ["in a group", { id: "launches", name: "Launches" }],
+  ])("names each fork's status in a 240px sidebar, for an HQ %s", async (_, group) => {
+    using stack = new DisposableStack();
+    const previousVisits = useUiStateStore.getState().threadLastVisitedAtById;
+    stack.defer(() => useUiStateStore.setState({ threadLastVisitedAtById: previousVisits }));
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    const completedAt = "2026-01-01T00:05:00.000Z";
+    const completed = {
+      latestRun: {
+        ...working.latestRun,
+        status: "completed" as const,
+        completedAt,
+      },
+    };
+    const title = "Closers in dialer with a long title";
+    const member = (id: string, overrides: Parameters<typeof shell>[2]) =>
+      shell(id, `${id} ${title}`, { forkOf: "hq", ...(group && { group }), ...overrides });
+    const legacyFork = member("legacy", { ...completed });
+    useUiStateStore
+      .getState()
+      .markThreadUnread(scopedThreadKey(scopeThreadRef(environmentId, legacyFork.id)), completedAt);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      shell("hq", "Lead pipeline", { ...(group && { group }) }),
+      member("new", { ...completed, lastVisitedAt: "2026-01-01T00:00:00.000Z" }),
+      legacyFork,
+      member("seen", { ...completed, lastVisitedAt: "2026-01-01T00:10:00.000Z" }),
+      member("approval", { ...working, hasPendingApprovals: true }),
+    ]);
+    mockRoute(null);
+    localStorage.removeItem("t3code:sidebar:open-fork-families");
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-60 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "4 forks" }));
+    for (const [id, label] of [
+      ["new", "Done"],
+      ["legacy", "Done"],
+      ["seen", "Needs you"],
+      ["approval", "Approval"],
+    ] as const) {
+      const row = screen.getByTestId("sidebar-fork-row").filter({ hasText: id });
+      const status = row.getByText(label, { exact: true });
+      await expect.element(status).toBeVisible();
+      const rowRect = row.element().getBoundingClientRect();
+      const statusRect = status.element().getBoundingClientRect();
+      const titleRect = row.getByText(`${id} ${title}`).element().getBoundingClientRect();
+      expect(rowRect.right, `${id}: row inside the sidebar`).toBeLessThanOrEqual(240);
+      expect(statusRect.right, `${id}: status inside its row`).toBeLessThanOrEqual(rowRect.right);
+      expect(titleRect.right, `${id}: title clear of status`).toBeLessThanOrEqual(statusRect.left);
+      expect(titleRect.width, `${id}: room for the title`).toBeGreaterThan(40);
+    }
+  });
+
+  it.each([
+    ["on its own", undefined],
+    ["in a group", { id: "launches", name: "Launches" }],
+  ])("hides fork status text at 208px minimum sidebar width for an HQ %s", async (_, group) => {
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      shell("hq", "Lead pipeline", { ...(group && { group }) }),
+      shell("seen", "Build daily lists", {
+        forkOf: "hq",
+        ...(group && { group }),
+        latestRun: {
+          ...working.latestRun,
+          status: "completed",
+          completedAt: "2026-01-01T00:05:00.000Z",
+        },
+        lastVisitedAt: "2026-01-01T00:10:00.000Z",
+      }),
+    ]);
+    mockRoute(null);
+    localStorage.removeItem("t3code:sidebar:open-fork-families");
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-[208px] min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "1 fork" }));
+    const row = screen.getByTestId("sidebar-fork-row");
+    const status = row.getByText("Needs you", { exact: true });
+    await expect.element(status).not.toBeVisible();
+    const titleRect = row.getByText("Build daily lists").element().getBoundingClientRect();
+    expect(titleRect.width).toBeGreaterThan(80);
+  });
+
+  it("shows legacy-server unread fork as Done both while folded and when expanded", async () => {
+    using stack = new DisposableStack();
+    const previousVisits = useUiStateStore.getState().threadLastVisitedAtById;
+    stack.defer(() => useUiStateStore.setState({ threadLastVisitedAtById: previousVisits }));
+    const completedAt = "2026-01-01T00:05:00.000Z";
+    const hq = shell("hq", "Lead pipeline");
+    const legacyFork = shell("legacy", "Build daily lists", {
+      forkOf: "hq",
+      latestRun: { ...working.latestRun, status: "completed", completedAt },
+    });
+    useUiStateStore
+      .getState()
+      .markThreadUnread(scopedThreadKey(scopeThreadRef(environmentId, legacyFork.id)), completedAt);
+    await using screen = await renderSidebar([hq, legacyFork], null);
+    const hqCard = screen.getByTestId("sidebar-row-card").filter({ hasText: "Lead pipeline" });
+    await expect.element(hqCard.getByText("Done", { exact: true })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "1 fork" }));
+    const forkRow = screen.getByTestId("sidebar-fork-row");
+    await expect.element(forkRow.getByText("Done", { exact: true })).toBeInTheDocument();
   });
 
   it("lists a working fork separately and returns it to its HQ when it asks for input", async () => {

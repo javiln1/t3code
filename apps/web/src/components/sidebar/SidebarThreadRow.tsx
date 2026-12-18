@@ -321,6 +321,7 @@ function SidebarThreadTooltip({
   branchMismatch,
   terminalStatus,
   terminalProcessCount,
+  forkStatus,
 }: {
   thread: SidebarThreadSummary;
   project: ProjectFaviconProject | null;
@@ -339,6 +340,11 @@ function SidebarThreadTooltip({
   } | null;
   terminalStatus: TerminalStatusIndicator | null;
   terminalProcessCount: number;
+  forkStatus?: {
+    readonly icon: keyof typeof TOP_STATUS_ICONS;
+    readonly label: string;
+    readonly className: string;
+  } | null;
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
@@ -364,6 +370,15 @@ function SidebarThreadTooltip({
           ) : null
         }
       >
+        {forkStatus ? (
+          <div
+            className={cn("flex min-w-0 items-center gap-1.5 font-medium", forkStatus.className)}
+          >
+            <GitForkIcon aria-hidden className="size-3 shrink-0" />
+            <TopStatusIcon icon={forkStatus.icon} className="size-3" />
+            <div className="min-w-0 truncate">{forkStatus.label}</div>
+          </div>
+        ) : null}
         {projectDisplayName ? (
           <div className="flex min-w-0 items-center gap-2">
             {project ? (
@@ -762,7 +777,7 @@ type SidebarThreadRowProps = {
   familyForks?: readonly SidebarThreadSummary[] | undefined;
   familyOpen?: boolean | undefined;
   onToggleFamily?: ((hqKey: string) => void) | undefined;
-  /** A quiet HQ shelved in Working while all its active forks run. */
+  /** A quiet HQ whose active forks are all running. */
   waitingOnFork?: boolean | undefined;
   /** The fork whose status the folded HQ card shows in place of its own. */
   familyStatusFrom?: SidebarThreadSummary | null | undefined;
@@ -942,9 +957,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   // A folded HQ card shows its family's most urgent status, which may be a fork's.
   const statusThread = props.familyStatusFrom ?? thread;
-  // The fork was ranked by the server's visit, which is all a current server keeps.
+  const familyStatusKey = props.familyStatusFrom
+    ? scopedThreadKey(
+        scopeThreadRef(props.familyStatusFrom.environmentId, props.familyStatusFrom.id),
+      )
+    : null;
+  const familyLocalLastVisitedAt = useUiStateStore((state) =>
+    familyStatusKey === null ? undefined : state.threadLastVisitedAtById[familyStatusKey],
+  );
   const statusLastVisitedAt = props.familyStatusFrom
-    ? (props.familyStatusFrom.lastVisitedAt ?? undefined)
+    ? resolveThreadLastVisitedAt(props.familyStatusFrom.lastVisitedAt, familyLocalLastVisitedAt)
     : lastVisitedAt;
   const isUnread = hasUnseenCompletion({ ...statusThread, lastVisitedAt: statusLastVisitedAt });
   const status = resolveThreadListRowStatus({
@@ -1025,34 +1047,38 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                           className: "text-success-foreground",
                         }
                       : null;
-  const topStatus =
-    status === "connecting" || status === "reconnecting" || status === "offline"
-      ? {
-          label:
-            status === "connecting"
-              ? gt`Connecting`
-              : status === "reconnecting"
-                ? gt`Reconnecting`
-                : gt`Offline`,
-          icon: "connection" as const,
-          className: "text-muted-foreground",
-        }
-      : (runStatus ??
-        (props.waitingOnFork
+  const isConnectionStatus =
+    status === "connecting" || status === "reconnecting" || status === "offline";
+  const topStatus = isConnectionStatus
+    ? {
+        label:
+          status === "connecting"
+            ? gt`Connecting`
+            : status === "reconnecting"
+              ? gt`Reconnecting`
+              : gt`Offline`,
+        icon: "connection" as const,
+        className: "text-muted-foreground",
+      }
+    : (runStatus ??
+      (props.waitingOnFork
+        ? {
+            label: gt({ context: "thread status: idle while its forks run" })`Waiting on fork`,
+            icon: "waiting" as const,
+            className: "text-muted-foreground",
+          }
+        : // A fork outranks its HQ when stopped with its reply read: it waits on the user.
+          props.familyStatusFrom
           ? {
-              label: gt({ context: "thread status: idle while its forks run" })`Waiting on fork`,
-              icon: "waiting" as const,
-              className: "text-muted-foreground",
+              label: gt({ context: "workflow run status: it waits on a person" })`Needs you`,
+              icon: "needsYou" as const,
+              className: "text-warning-foreground",
             }
-          : // A fork outranks its HQ when stopped with its reply read: it waits on the user.
-            props.familyStatusFrom
-            ? {
-                label: gt({ context: "workflow run status: it waits on a person" })`Needs you`,
-                icon: "needsYou" as const,
-                className: "text-warning-foreground",
-              }
-            : null));
+          : null));
   const isWokeStatus = topStatus?.icon === "woke";
+  const isWaitingOnForkStatus = !isConnectionStatus && runStatus === null && props.waitingOnFork;
+  const isFamilyForkStatus = !isConnectionStatus && props.familyStatusFrom != null && !isWokeStatus;
+  const isForkDerivedStatus = isWaitingOnForkStatus || isFamilyForkStatus;
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -1091,6 +1117,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       branchMismatch={branchMismatch}
       terminalStatus={terminalStatus}
       terminalProcessCount={terminalProcessCount}
+      forkStatus={
+        topStatus && isForkDerivedStatus
+          ? {
+              icon: topStatus.icon,
+              label: isFamilyForkStatus
+                ? gt`${{ status: topStatus.label }} in a fork`
+                : topStatus.label,
+              className: topStatus.className,
+            }
+          : null
+      }
     />
   );
 
@@ -1289,7 +1326,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     title: thread.title,
     statusLabel: pendingSync
       ? gt`Pending`
-      : topStatus && props.familyStatusFrom && !isWokeStatus
+      : topStatus && isFamilyForkStatus
         ? gt`${{ status: topStatus.label }} in a fork`
         : (topStatus?.label ?? null),
     projectDisplayName: props.projectDisplayName,
@@ -1595,9 +1632,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       />
     ) : (
       <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
-        {props.familyStatusFrom || props.waitingOnFork ? (
-          <GitForkIcon aria-hidden className="size-3 shrink-0" />
-        ) : null}
+        {isForkDerivedStatus ? <GitForkIcon aria-hidden className="size-3 shrink-0" /> : null}
         <TopStatusIcon icon={topStatus.icon} className="size-4" />
         {/* Not a live region: a collapsed sidebar is inert, so
             BackgroundThreadAnnouncer and the open thread's
@@ -1843,6 +1878,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       revealRef={props.familyRevealRef}
       jumpLabelByKey={props.familyJumpLabelByKey ?? null}
       inFolder={variant === "folder" || variant === "folder-multiline"}
+      inGroup={variant === "outline"}
       settlementSupported={props.settlementSupported && canTriageThread}
       snoozeSupported={props.snoozeSupported && canTriageThread}
       timestampFormat={props.timestampFormat}
@@ -1944,7 +1980,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   ? "flex flex-col justify-center px-2.5 py-1.5"
                   : "flex h-9 items-center gap-2.5 px-2.5",
                 // Lines titles up with the folder name, past its chevron and icon.
-                outline ? "ps-3" : inFolder && !hasFamily && "ps-9",
+                outline ? (hasFamily ? "ps-1.5" : "ps-3") : inFolder && !hasFamily && "ps-9",
               )}
               onClick={handleClick}
               onPointerEnter={intentPrefetch.onPointerEnter}
@@ -2061,6 +2097,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         topStatus.className,
                       )}
                     >
+                      {outline && isForkDerivedStatus ? (
+                        <GitForkIcon aria-hidden className="size-3 shrink-0" />
+                      ) : null}
                       <TopStatusIcon icon={topStatus.icon} className="size-3" />
                       {outline ? null : topStatus.label}
                     </span>

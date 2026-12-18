@@ -63,4 +63,47 @@ describe("buildThreadListV2Items", () => {
       settledOpen!.id,
     ]);
   });
+
+  it("groups working members when expanded and omits group outlines on collapsed shelves", () => {
+    const group = { id: "g", name: "Group" };
+    const groupedActive = { ...active!, group };
+    const groupedWorkingA = { ...working!, group };
+    const groupedWorkingB = { ...pinned!, group };
+    const isWorking = (thread: { readonly id: string }) =>
+      thread.id === groupedWorkingA.id || thread.id === groupedWorkingB.id;
+
+    const expanded = buildThreadListV2Items({
+      threads: [groupedActive, groupedWorkingA, groupedWorkingB],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      isWorking,
+      workingShelfExpanded: true,
+      settledShelfExpanded: false,
+      selectedThreadKey: `${groupedWorkingA.environmentId}:${groupedWorkingA.id}`,
+    });
+    expect(expanded.workingCount).toBe(2);
+    expect(expanded.items.map((item) => [item.thread.id, item.outline?.heading ?? null])).toEqual([
+      [groupedActive.id, "Group  ·  1"],
+      [groupedWorkingB.id, "Group  ·  2"],
+      [groupedWorkingA.id, null],
+    ]);
+
+    const collapsed = buildThreadListV2Items({
+      threads: [groupedActive, groupedWorkingA, groupedWorkingB],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      isWorking,
+      workingShelfExpanded: false,
+      settledShelfExpanded: false,
+      selectedThreadKey: `${groupedWorkingA.environmentId}:${groupedWorkingA.id}`,
+    });
+    expect(collapsed.items.map((item) => [item.thread.id, item.outline ?? null])).toEqual([
+      [groupedActive.id, expect.objectContaining({ heading: "Group  ·  1" })],
+      [groupedWorkingA.id, null],
+    ]);
+  });
 });

@@ -261,4 +261,13 @@ describe("resolveThreadListStatus", () => {
       }),
     ).toBe("waiting");
   });
+
+  it("treats a running thread with a pending guest message as not working", () => {
+    expect(
+      isThreadWorking({
+        ...thread("guest", true),
+        pendingGuestMessageCount: 1,
+      }),
+    ).toBe(false);
+  });
 });
