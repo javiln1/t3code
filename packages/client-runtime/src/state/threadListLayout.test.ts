@@ -136,6 +136,46 @@ describe("buildThreadListItems", () => {
     );
   });
 
+  it("groups working members when expanded and omits group headings on collapsed shelves", () => {
+    const group = { id: "g", name: "Group" };
+    const groupedActive = { ...active!, group };
+    const groupedWorkingA = { ...working!, group };
+    const groupedWorkingB = { ...pinned!, group };
+    const layout = (workingShelfExpanded: boolean) =>
+      buildThreadListItems({
+        threads: [groupedActive, groupedWorkingA, groupedWorkingB],
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+        workingShelfEnabled: true,
+        isWorking: (thread) => thread.id !== groupedActive.id,
+        workingShelfExpanded,
+        settledShelfExpanded: false,
+        selectedThreadKey: `${groupedWorkingA.environmentId}:${groupedWorkingA.id}`,
+      });
+    const headings = (list: ReturnType<typeof layout>) =>
+      list.groupHeadings?.map(({ index, heading }) => [index, heading.count]);
+
+    const expanded = layout(true);
+    expect(expanded.workingCount).toBe(2);
+    expect(expanded.items.map((item) => item.thread.id)).toEqual([
+      groupedActive.id,
+      groupedWorkingB.id,
+      groupedWorkingA.id,
+    ]);
+    expect(headings(expanded)).toEqual([
+      [0, 1],
+      [1, 2],
+    ]);
+
+    const collapsed = layout(false);
+    expect(collapsed.items.map((item) => item.thread.id)).toEqual([
+      groupedActive.id,
+      groupedWorkingA.id,
+    ]);
+    expect(headings(collapsed)).toEqual([[0, 1]]);
+  });
+
   it("lays out collapsible group headings and shares snooze wake labels", () => {
     const groupA = { id: "group-a", name: "Alpha" };
     const icon = { kind: "lucide", name: "bug", color: "red" } as const;

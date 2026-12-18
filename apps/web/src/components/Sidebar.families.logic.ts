@@ -63,7 +63,6 @@ type FamilyThread = Parameters<typeof resolveSidebarRowStatus>[0] &
     | "snoozedAt"
     | "snoozedUntil"
     | "pinnedAt"
-    | "group"
     | "interactionMode"
     | "hasActionableProposedPlan"
   > & {
@@ -177,17 +176,11 @@ export function placeSidebarForkFamily<T extends FamilyThread>(input: {
   ) {
     section = "active";
   }
-  // A quiet, ungrouped HQ follows its forks into Working, labelled as waiting on them.
-  if (
-    section === "active" &&
-    rowForks.length === 0 &&
-    workingForks.length > 0 &&
-    !hq.group &&
-    isSidebarHqQuiet(hq, input.now)
-  ) {
-    return { section: "working" as const, rowForks, workingForks, waitingOnForks: true };
-  }
-  return { section, rowForks, workingForks, waitingOnForks: false };
+  // A quiet HQ is labelled as waiting on its forks, and follows them into Working unless pinned.
+  const waitingOnForks =
+    rowForks.length === 0 && workingForks.length > 0 && isSidebarHqQuiet(hq, input.now);
+  if (waitingOnForks && section === "active") section = "working";
+  return { section, rowForks, workingForks, waitingOnForks };
 }
 
 /** The latest inbox moment among a family's forks, by the inbox's own sort, so a fork lifts it. */
