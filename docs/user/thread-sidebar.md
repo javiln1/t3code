@@ -47,7 +47,7 @@ If a turn fails because its workspace folder is missing, T3 pauses sending and s
 
 ### Working section (beta)
 
-Enabled by default (**Settings → General → Working section**, per device). Unpinned threads that are actively running—or waiting on subagents, watched PRs, or monitors—collapse into a **Working** section below Active, and return to the top of Active when they finish, fail, or need input. On web and desktop, running forks move to **Working** individually. When all active forks are in **Working**, an HQ with nothing new for you joins them. An idle HQ shows **Waiting on fork**. A running HQ keeps its own status. If a fork finishes or needs you, it returns under its HQ in **Active**. Pinned HQs stay in **Pinned** and also show **Waiting on fork** while idle.
+Enabled by default (**Settings → General → Working section**, per device). Unpinned threads that are actively running—or waiting on subagents, watched PRs, or monitors—collapse into a **Working** section below Active, and return to the top of Active when they finish, fail, or need input. On web and desktop, running forks move to **Working** individually while their HQ stays in **Active** or **Pinned**. When an HQ is itself in **Working** (running, or quiet with all active forks running), its running forks fold under it there instead of listing separately. An idle HQ shows **Waiting on fork**. A running HQ keeps its own status. If a fork finishes or needs you, it returns under its HQ in **Active**. Pinned HQs stay in **Pinned** and also show **Waiting on fork** while idle.
 
 Open an HQ's forks to see each one's status. **Done** means a fork finished with a reply you have not read. Once you read it, the fork shows **Needs you** until you settle it or send it more work.
 
