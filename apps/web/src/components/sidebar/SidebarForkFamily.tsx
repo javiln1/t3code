@@ -22,15 +22,17 @@ import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { useThreadShell } from "../../state/entities";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
+import { useUiStateStore } from "../../uiStateStore";
 import type { SidebarThreadSummary } from "../../types";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import {
+  hasUnseenCompletion,
   resolveThreadListRowStatus as resolveSidebarRowStatus,
   type ThreadListStatus as SidebarThreadStatus,
 } from "@t3tools/client-runtime/state/thread-status";
-import { resolveSidebarRowAccessibility } from "../Sidebar.logic";
+import { resolveSidebarRowAccessibility, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 // Used at render only, so the import cycle with the row that renders this family is safe.
 import {
   JumpHintBadge,
@@ -49,9 +51,8 @@ function sidebarFamilyToggleRowId(hqKey: string): string {
   return `forks:${hqKey}`;
 }
 
-const NEEDS_YOU = msg({ context: "workflow run status: it waits on a person" })`Needs you`;
-
-// The thread row's status icons, colors and words. A listed fork that has stopped waits on the user.
+// The thread row's status icons, colors and words. A listed fork that has stopped waits on the user
+// once its reply is read.
 const FORK_STATUS: Record<
   SidebarThreadStatus,
   readonly [Parameters<typeof TopStatusIcon>[0]["icon"], string]
@@ -85,8 +86,10 @@ const FORK_STATUS_LABEL: Record<SidebarThreadStatus, string | Msg> = {
   connecting: msg("Connecting"),
   reconnecting: msg("Reconnecting"),
   offline: msg("Offline"),
-  ready: NEEDS_YOU,
+  ready: msg({ context: "workflow run status: it waits on a person" })`Needs you`,
 };
+const UNREAD_FORK_STATUS = ["done", "text-success-foreground"] as const;
+const UNREAD_FORK_STATUS_LABEL = msg({ context: "thread status" })`Done`;
 
 type ForkRowHandlers = {
   readonly onThreadClick: (event: ReactMouseEvent, threadRef: ScopedThreadRef) => void;
@@ -118,6 +121,8 @@ export const SidebarForkFamily = memo(function SidebarForkFamily(
     revealRef: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
     jumpLabelByKey: ReadonlyMap<string, string> | null;
     inFolder: boolean;
+    /** The HQ sits under a thread group's heading, beside the group's connector line. */
+    inGroup: boolean;
   },
 ) {
   const gt = useGT();
@@ -143,7 +148,8 @@ export const SidebarForkFamily = memo(function SidebarForkFamily(
             }}
             onDoubleClick={(event) => event.stopPropagation()}
             className={cn(
-              "col-start-1 row-start-1 mt-1 flex h-7 cursor-pointer items-center gap-0.5 self-start rounded-md px-1.5 text-xs text-sidebar-muted-foreground tabular-nums outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "col-start-1 row-start-1 mt-1 flex h-7 cursor-pointer items-center gap-0.5 self-start rounded-md ps-1.5 text-xs text-sidebar-muted-foreground tabular-nums outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              props.inGroup ? "pe-1" : "pe-1.5",
               props.inFolder && "ms-6.5",
             )}
           />
@@ -162,7 +168,11 @@ export const SidebarForkFamily = memo(function SidebarForkFamily(
         <ul
           aria-label={gt`Forks`}
           onPointerDown={(event) => event.stopPropagation()}
-          className="@container/forks col-start-2 row-start-2 ms-4 flex min-w-0 flex-col gap-0.5 border-s border-sidebar-border ps-1 pb-0.5"
+          className={cn(
+            "@container/forks col-span-2 row-start-2 flex min-w-0 flex-col gap-0.5 border-s border-sidebar-border ps-1 pb-0.5",
+            // Drop the rail under the toggle chevron so forks nest under their HQ without losing width.
+            props.inGroup ? "ms-4" : props.inFolder ? "ms-9.5" : "ms-3",
+          )}
         >
           {forks.map((fork) => {
             const key = scopedThreadKey(scopeThreadRef(fork.environmentId, fork.id));
@@ -208,6 +218,8 @@ const SidebarForkRow = memo(function SidebarForkRow(
     useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ?? props.thread;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
+  const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
+  const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const intentPrefetch = useThreadIntentPrefetch(threadRef);
   const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
@@ -234,19 +246,18 @@ const SidebarForkRow = memo(function SidebarForkRow(
   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
   const showHoverControls = props.settlementSupported || showSnoozeButton;
-  const status = resolveSidebarRowStatus({
-    ...thread,
-    lastVisitedAt: thread.lastVisitedAt ?? undefined,
-  });
-  const [statusIcon, statusClassName] = FORK_STATUS[status];
-  const needsYou = ["ready", "approval", "input", "action"].includes(status);
-  // Only a fork that waits on the user keeps full color.
+  const statusThread = { ...thread, lastVisitedAt };
+  const status = resolveSidebarRowStatus(statusThread);
+  const isUnread = status === "ready" && hasUnseenCompletion(statusThread);
+  const [statusIcon, statusClassName] = isUnread ? UNREAD_FORK_STATUS : FORK_STATUS[status];
+  const statusLabel = messages(isUnread ? UNREAD_FORK_STATUS_LABEL : FORK_STATUS_LABEL[status]);
+  // Only a fork that waits on the user keeps full color and names its status.
   const loud = ["approval", "input", "action", "request", "limited", "failed", "ready"].includes(
     status,
   );
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: messages(FORK_STATUS_LABEL[status]),
+    statusLabel,
     projectDisplayName: null,
     isActive: props.isActive,
   });
@@ -303,10 +314,7 @@ const SidebarForkRow = memo(function SidebarForkRow(
         onPointerLeave={intentPrefetch.onPointerLeave}
         onPointerDown={intentPrefetch.onPointerDown}
       >
-        <SharedTooltipTrigger
-          label={messages(FORK_STATUS_LABEL[status])}
-          render={<span className="shrink-0" />}
-        >
+        <SharedTooltipTrigger label={statusLabel} render={<span className="shrink-0" />}>
           <TopStatusIcon icon={statusIcon} className={cn("size-3.5", statusClassName)} />
         </SharedTooltipTrigger>
         <SharedTooltipTrigger
@@ -326,15 +334,15 @@ const SidebarForkRow = memo(function SidebarForkRow(
           >
             {jumpLabel ? (
               <JumpHintBadge label={jumpLabel} />
-            ) : needsYou ? (
+            ) : loud ? (
               <span
                 aria-hidden
                 className={cn(
-                  "hidden shrink-0 text-xs font-medium @min-[14rem]/forks:inline",
+                  "hidden max-w-[5.5rem] shrink-0 truncate text-xs font-medium @min-[11rem]/forks:inline",
                   statusClassName,
                 )}
               >
-                {messages(NEEDS_YOU)}
+                {statusLabel}
               </span>
             ) : (
               <span className="hidden shrink-0 text-xs text-secondary-label tabular-nums @min-[12rem]/forks:inline">

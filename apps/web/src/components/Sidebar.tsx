@@ -63,8 +63,8 @@ import {
   toSortableTimestamp,
 } from "@t3tools/client-runtime/state/thread-sort";
 import {
+  adjacentGroupMembers,
   pinnedThreadsByGroup,
-  threadGroupPinTargets,
 } from "@t3tools/client-runtime/state/thread-groups";
 import {
   filterSearchableThreads,
@@ -563,12 +563,14 @@ function forkParentKey(
 }
 
 // Older servers update the viewed thread's local visit on every streaming tick.
-// Only an idle parent can move shelves as a result of a visit.
-function localVisitHqKeys(threads: readonly EnvironmentThreadShell[]) {
+// Only idle HQs and forks read local visits here, for shelf placement and folded status ranking.
+function localVisitFamilyKeys(threads: readonly EnvironmentThreadShell[]) {
   const candidates = threads.filter((t) => t.lastVisitedAt === undefined && !isThreadWorking(t));
   if (candidates.length === 0) return [];
   const parents = new Set(threads.map(forkParentKey));
-  return candidates.map(threadShellKey).filter((key) => parents.has(key));
+  return candidates
+    .filter((t) => forkParentKey(t) !== null || parents.has(threadShellKey(t)))
+    .map(threadShellKey);
 }
 
 const NO_DRAGGED_ORDER: readonly string[] = [];
@@ -670,7 +672,7 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
-  const visitKeys = workingShelfEnabled ? localVisitHqKeys(threads) : [];
+  const visitKeys = localVisitFamilyKeys(threads);
   const localVisits = useUiStateStore(
     useShallow((state) =>
       visitKeys.length === 0
@@ -849,6 +851,7 @@ function useSidebarThreads(input: {
     listedHqKey,
     familyForks,
     allFamilyForks,
+    localVisits,
     isFamilyOpen,
     toggleFamily: (hqKey: string) => {
       const open = isFamilyOpen(hqKey);
@@ -933,7 +936,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
         ? "pinned"
         : optimisticDrop.section === "settled"
           ? "settled"
-          : workingShelfEnabled && !grouped.group && isThreadWorking(projected)
+          : workingShelfEnabled && isThreadWorking(projected)
             ? "working"
             : "active";
     return {
@@ -966,7 +969,6 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
           !isSettled &&
           !isPinned &&
           workingShelfEnabled &&
-          !placed.group &&
           inboxObservation.isWorking(thread),
       });
     const isThreadSnoozed = (candidate: EnvironmentThreadShell) =>
@@ -989,7 +991,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       workingShelfEnabled,
     });
     workingForks.push(...family.workingForks);
-    if (family.waitingOnForks && dropped === null) waitingOnForkKeys.add(threadKey);
+    if (family.waitingOnForks && dropped?.section !== "settled") waitingOnForkKeys.add(threadKey);
     if (family.rowForks.length > 0) {
       rowForksByHqKey.set(
         threadKey,
@@ -1060,7 +1062,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
             getId: threadShellKey,
           }),
     workingThreads: workingForks.length
-      ? sortWorkingThreadsBySend([...workingThreads, ...workingForks])
+      ? adjacentGroupMembers(sortWorkingThreadsBySend([...workingThreads, ...workingForks]), true)
       : workingThreads,
     snoozedThreads: partition.snoozedThreads,
     settledThreads: withoutForks(partition.settledThreads),
@@ -1735,6 +1737,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     hqKeyByForkKey,
     familyForks,
     allFamilyForks,
+    localVisits,
     waitingOnForkKeys,
     isFamilyOpen,
     toggleFamily,
@@ -1772,6 +1775,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       sections: [
         ["pinned", pinnedThreads],
         ["active", projectFolders === null ? activeThreads : []],
+        ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
       ],
@@ -1784,12 +1788,37 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       loadedThreads: threads,
     });
   const pinnedByGroup = pinnedThreadsByGroup(threads);
-  const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
-    threadGroupPinTargets(
-      { section: outline.section, groupId: outline.group.id },
-      outline.members,
-      pinnedByGroup,
-    );
+  const pinnedGroupIds = new Set(
+    pinnedThreads.flatMap((thread) => (thread.group ? [thread.group.id] : [])),
+  );
+  const allThreadsByKey = new Map(
+    threads.map((thread) => [threadShellKey(thread), thread] as const),
+  );
+  // Only headings in Pinned—or in Working when that group is already listed in Pinned—offer Unpin.
+  const isGroupPinned = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
+    outline.section === "pinned" ||
+    (outline.section === "working" && pinnedGroupIds.has(outline.group.id));
+  // Pin acts on a fork's HQ, so a Working heading with running forks pins same-group HQs instead.
+  const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) => {
+    // Unpin also covers pinned members the outline hides (other projects, snoozed, settled),
+    // since any of them would bring the group back to Pinned.
+    if (isGroupPinned(outline)) {
+      return pinnedByGroup.get(outline.group.id) ?? EMPTY_THREADS;
+    }
+    const seen = new Set<string>();
+    const targets: EnvironmentThreadShell[] = [];
+    for (const member of outline.members) {
+      const memberKey = threadShellKey(member);
+      const hqKey = hqKeyByForkKey.get(memberKey);
+      const targetKey = hqKey ?? memberKey;
+      if (seen.has(targetKey)) continue;
+      const target = hqKey === undefined ? member : allThreadsByKey.get(hqKey);
+      if (target === undefined || target.group?.id !== outline.group.id) continue;
+      seen.add(targetKey);
+      targets.push(target);
+    }
+    return targets;
+  };
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
@@ -2641,7 +2670,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const targets = groupPinTargets(outline);
     if (!checkThreadOperations(targets, undefined, messages)) return;
     const refs = targets.map((member) => scopeThreadRef(member.environmentId, member.id));
-    if (outline.section === "pinned") {
+    if (isGroupPinned(outline)) {
       const confirmation = requestThreadGroupUnpinConfirmation(outline.group.name);
       for (const ref of refs) attemptUnpin(ref, confirmation);
     } else {
@@ -4461,10 +4490,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           familyForks={forks.length > 0 ? forks : undefined}
                           familyOpen={familyOpen}
                           onToggleFamily={toggleFamilyStable}
-                          waitingOnFork={section === "working" && waitingOnForkKeys.has(threadKey)}
+                          waitingOnFork={waitingOnForkKeys.has(threadKey)}
                           familyStatusFrom={
                             forks.length > 0 && !familyOpen
-                              ? pickSidebarFamilyStatusSource(thread, forks)
+                              ? (() => {
+                                  if (localVisits === undefined) {
+                                    return pickSidebarFamilyStatusSource(thread, forks);
+                                  }
+                                  const withVisit = (candidate: EnvironmentThreadShell) => {
+                                    if (candidate.lastVisitedAt !== undefined) return candidate;
+                                    const visited = resolveThreadLastVisitedAt(
+                                      candidate.lastVisitedAt,
+                                      localVisits.get(threadShellKey(candidate)),
+                                    );
+                                    return visited === undefined
+                                      ? candidate
+                                      : { ...candidate, lastVisitedAt: visited };
+                                  };
+                                  return pickSidebarFamilyStatusSource(
+                                    withVisit(thread),
+                                    forks.map(withVisit),
+                                  );
+                                })()
                               : null
                           }
                           familyActiveKey={familyOpen ? familyActiveKey : null}
@@ -4504,6 +4551,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             key={outline.id}
                             outline={outline}
                             tint={groupTintEnabled ? groupIconColor(outline.group.icon) : undefined}
+                            isPinned={isGroupPinned(outline)}
                             canEdit={canOperateThreads(outline.members)}
                             canSettle={canOperateThreads(outline.members, true)}
                             canPin={

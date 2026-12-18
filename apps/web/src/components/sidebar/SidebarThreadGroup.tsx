@@ -149,10 +149,10 @@ const startsCollapsed = (section: SidebarSection) => section === "snoozed" || se
 
 // A saved key is a group toggled away from how its section starts. Pinned and Active cannot
 // list the same group together, so sharing the bare group id preserves the state across
-// pin/unpin and keeps existing saved entries working. Parked shelves keep section-scoped keys
-// so toggling there never collapses or expands the same group above the viewport.
+// pin/unpin. Working and the parked shelves can list a group that Active lists too, so their
+// keys are section-scoped: toggling there never collapses or expands the same group above.
 function collapseKey(section: SidebarSection, groupId: string) {
-  return startsCollapsed(section) ? `${section}:${groupId}` : groupId;
+  return section === "working" || startsCollapsed(section) ? `${section}:${groupId}` : groupId;
 }
 
 // One outline for each group in each section. `toggled` holds collapse keys.
@@ -271,6 +271,7 @@ export function useSidebarOutlines(input: {
 
 export function SidebarThreadGroup(props: {
   outline: Outline;
+  isPinned?: boolean | undefined;
   canEdit: boolean;
   canSettle: boolean;
   canPin: boolean;
@@ -295,6 +296,7 @@ export function SidebarThreadGroup(props: {
   const { group, active, collapsed, members, id, section } = props.outline;
   const settled = section === "settled";
   const snoozed = section === "snoozed";
+  const isPinned = props.isPinned ?? section === "pinned";
   const m = useMessages();
   const [presets, setPresets] = useState<readonly SnoozePreset[]>([]);
   const [destinations, setDestinations] = useState<readonly ThreadGroupDestination[]>([]);
@@ -565,8 +567,8 @@ export function SidebarThreadGroup(props: {
           <MenuSeparator />
           {threadGroupPinnable(section) ? (
             <MenuItem disabled={!props.canPin} onClick={() => props.onPin(id)}>
-              {section === "pinned" ? <PinOffIcon /> : <PinIcon />}
-              {section === "pinned" ? <T>Unpin group</T> : <T>Pin group</T>}
+              {isPinned ? <PinOffIcon /> : <PinIcon />}
+              {isPinned ? <T>Unpin group</T> : <T>Pin group</T>}
             </MenuItem>
           ) : null}
           <MenuItem disabled={!props.canSettle} onClick={props.onSettle}>
