@@ -271,15 +271,18 @@ describe("placeSidebarForkFamily: where a family sits", () => {
     }
     expect(place("working", thread("hq", working), [busy])).toEqual({
       section: "working",
-      rows: [],
+      rows: ["busy"],
     });
     expect(
       sectionOf("working", thread("hq", { ...working, pendingGuestMessageCount: 1 }), [busy]),
     ).toBe("active");
-    // A quiet HQ waits there on its forks; a busy one keeps its own status.
+    // A quiet HQ waits there on its forks; a busy one keeps its own status. Both fold their running forks.
     const busyToo = fork("busy-too", working);
     for (const hq of [thread("hq"), thread("hq", stopped(5))]) {
-      expect(place("active", hq, [busy, busyToo])).toEqual({ section: "working", rows: [] });
+      expect(place("active", hq, [busy, busyToo])).toEqual({
+        section: "working",
+        rows: ["busy", "busy-too"],
+      });
       expect(waitsOnForks("active", hq, [busy, busyToo])).toBe(true);
     }
     // A failure woke this HQ early and the user has already seen it.

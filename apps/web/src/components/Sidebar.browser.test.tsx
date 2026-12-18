@@ -1578,12 +1578,19 @@ describe("sidebar fork families", () => {
     await expect.element(heading("working")).toHaveAttribute("aria-expanded", "true");
     const inWorking = (name: RegExp) =>
       screen.getByTestId("sidebar-row-outline").and(screen.getByRole("button", { name }));
-    // The quiet HQ waits beside its fork, under the same heading, with a visible Working icon.
+    // The quiet HQ moves into Working with its running fork folded under it.
     const hqRow = inWorking(/Intake forms.*Waiting on fork/);
-    const forkRow = inWorking(/Call reminders.*Working/);
     await expect.element(hqRow).toBeInTheDocument();
-    await expect.element(forkRow).toBeInTheDocument();
-    const workingIcon = forkRow.element().querySelector("svg.lucide-circle-dashed");
+    expect(screen.getByText("Call reminders").elements()).toHaveLength(0);
+    const workingForkToggle = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="forks:local:forms"]',
+    )!;
+    await userEvent.click(workingForkToggle);
+    const workingForkRow = screen
+      .getByTestId("sidebar-fork-row")
+      .filter({ hasText: "Call reminders" });
+    await expect.element(workingForkRow).toBeInTheDocument();
+    const workingIcon = workingForkRow.element().querySelector("svg.lucide-circle-dashed");
     expect(workingIcon).not.toBeNull();
     await expect.element(page.elementLocator(workingIcon!)).toBeVisible();
 
@@ -1593,7 +1600,7 @@ describe("sidebar fork families", () => {
     // The open fork keeps its family listed in the closed group.
     await expect.element(screen.getByText("Funnel metrics").first()).toBeInTheDocument();
     await expect
-      .element(screen.getByTestId("sidebar-fork-row"))
+      .element(screen.getByTestId("sidebar-fork-row").filter({ hasText: "Lead sources" }))
       .toHaveAttribute("aria-current", "page");
 
     await userEvent.click(heading("working"));
@@ -1632,7 +1639,7 @@ describe("sidebar fork families", () => {
     const group = { id: "launches", name: "Launches" };
     const otherGroup = { id: "ops", name: "Ops" };
     const unpinnedThreads = [
-      shell("forms", "Intake forms", { group }),
+      shell("forms", "Intake forms", { group, hasPendingUserInput: true }),
       shell("reminders", "Call reminders", { group, forkOf: "forms", ...working }),
     ];
     await using screen = await renderSidebar(unpinnedThreads, null);
@@ -1678,7 +1685,7 @@ describe("sidebar fork families", () => {
     // If a fork's HQ moved to another group, the old Working heading disables Pin group.
     dispatch.mockClear();
     vi.mocked(useQuietThreadShells).mockReturnValue([
-      shell("forms", "Intake forms", { group: otherGroup }),
+      shell("forms", "Intake forms", { group: otherGroup, hasPendingUserInput: true }),
       shell("reminders", "Call reminders", { group, forkOf: "forms", ...working }),
     ]);
     await screen.rerender(sidebar());
@@ -1847,18 +1854,19 @@ describe("sidebar fork families", () => {
     await userEvent.click(shelf);
     await expect.element(screen.getByText("Diamond views")).toBeInTheDocument();
     await act(() => useUiStateStore.getState().markThreadVisited(key, completedAt));
-    await expect.element(shelf).toHaveTextContent("Working2");
-    // The quiet HQ waits in Working beside its fork.
+    await expect.element(shelf).toHaveTextContent("Working1");
+    // The quiet HQ moves into Working and folds its running fork under it.
     const hqCard = screen.getByTestId("sidebar-row-card").filter({ hasText: "Lead pipeline" });
     await expect.element(hqCard.getByText("Waiting on fork")).toBeInTheDocument();
-    await expect.element(screen.getByText("Diamond views")).toBeInTheDocument();
     const toggle = screen.getByRole("button", { name: "1 fork" });
-    expect(toggle.elements()).toHaveLength(0);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
 
     mockRoute("busy");
     await screen.rerender(sidebar());
-    const card = screen.getByTestId("sidebar-row-card").filter({ hasText: "Diamond views" });
-    await expect.element(card).toHaveAttribute("aria-current", "page");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect
+      .element(screen.getByTestId("sidebar-fork-row").filter({ hasText: "Diamond views" }))
+      .toHaveAttribute("aria-current", "page");
 
     vi.mocked(useQuietThreadShells).mockReturnValue([hq, { ...busy, hasPendingUserInput: true }]);
     await screen.rerender(sidebar());

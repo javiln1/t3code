@@ -177,6 +177,10 @@ export function placeSidebarForkFamily<T extends FamilyThread>(input: {
   const waitingOnForks =
     rowForks.length === 0 && workingForks.length > 0 && isSidebarHqQuiet(hq, input.now);
   if (waitingOnForks && section === "active") section = "working";
+  // When the HQ itself sits in Working, fold its running forks under it instead of listing siblings.
+  if (section === "working" && workingForks.length > 0) {
+    return { section, rowForks: workingForks, workingForks: [], waitingOnForks };
+  }
   return { section, rowForks, workingForks, waitingOnForks };
 }
 
